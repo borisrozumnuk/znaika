@@ -26,6 +26,10 @@ class LlmException implements Exception {
   String toString() => status == null ? message : '$message (HTTP $status)';
 }
 
+class ContextLengthExceeded extends LlmException {
+  const ContextLengthExceeded(int status) : super('Превышен размер контекста. Выберите другую модель', status);
+}
+
 class OpenAiCompatibleProvider implements LlmProvider {
   const OpenAiCompatibleProvider({required this.url, required this.model, this._apiKey = '', this.timeout});
 
@@ -86,6 +90,12 @@ class OpenAiCompatibleProvider implements LlmProvider {
               {'role': 'user', 'content': prompt},
             ],
             'stream': task == LlmTask.chat,
+            'max_tokens': switch (task) {
+              null => 32,
+              LlmTask.notes => 2048,
+              LlmTask.title => 128,
+              LlmTask.chat => 1024,
+            },
           }),
         ),
       );
@@ -145,6 +155,7 @@ class OpenAiCompatibleProvider implements LlmProvider {
     if (event case {'choices': [Map<String, dynamic> choice, ...]}) {
       final reason = choice['finish_reason'];
       if (checking || reason == null || reason == 'stop') return choice;
+      if (reason == 'length') throw LlmException('Ответ модели обрезан. Достигнут предел длины ответа', status);
     }
     throw const FormatException();
   }
@@ -181,21 +192,22 @@ class OpenAiCompatibleProvider implements LlmProvider {
   LlmException _serverError(int status, String body) {
     // сервер может повторить в ответе ключ или текст встречи
     final detail = body.toLowerCase();
-    final message = switch (status) {
-      >= 300 && < 400 => 'Сервер запрашивает перенаправление. Укажите конечный URL',
-      401 => 'Ошибка авторизации. Проверьте API-ключ',
-      403 => 'Нет доступа к модели',
-      429 => 'Исчерпана квота или превышен лимит запросов',
-      408 || 504 => 'Сервер не ответил вовремя',
-      413 => 'Превышен размер контекста. Выберите другую модель',
+    return switch (status) {
+      >= 300 && < 400 => LlmException('Сервер запрашивает перенаправление. Укажите конечный URL', status),
+      401 => LlmException('Ошибка авторизации. Проверьте API-ключ', status),
+      403 => LlmException('Нет доступа к модели', status),
+      429 => LlmException('Исчерпана квота или превышен лимит запросов', status),
+      408 || 504 => LlmException('Сервер не ответил вовремя', status),
+      413 => ContextLengthExceeded(status),
       _ when detail.contains('invalid_api_key') || detail.contains('authentication_error') =>
-        'Ошибка авторизации. Проверьте API-ключ',
+        LlmException('Ошибка авторизации. Проверьте API-ключ', status),
       _ when detail.contains('insufficient_quota') || detail.contains('rate_limit') =>
-        'Исчерпана квота или превышен лимит запросов',
-      _ when detail.contains('context_length_exceeded') || detail.contains('context length') =>
-        'Превышен размер контекста. Выберите другую модель',
-      _ => 'Ошибка сервера модели',
+        LlmException('Исчерпана квота или превышен лимит запросов', status),
+      _ when detail.contains('context_length_exceeded') ||
+          detail.contains('context_window_exceeded') ||
+          detail.contains('context length') =>
+        ContextLengthExceeded(status),
+      _ => LlmException('Ошибка сервера модели', status),
     };
-    return LlmException(message, status);
   }
 }

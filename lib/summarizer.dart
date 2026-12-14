@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' show max;
 
 import 'package:litert_lm/litert_lm.dart';
 
@@ -100,7 +101,7 @@ $_actionsTemplate
 
 $source''';
 
-String _fullPrompt(List<String> lines) => '''Сделай заметки по встрече. $_actionRules
+String _fullPrompt(String source) => '''Сделай заметки по встрече. $_actionRules
 
 Ответь в Markdown строго по шаблону из пяти разделов, без вступления:
 
@@ -108,9 +109,11 @@ $_summaryTemplate
 
 $_actionsTemplate
 
-<расшифровка>
-${lines.join('\n')}
-</расшифровка>''';
+$source''';
+
+String _transcriptSource(String text) => '<расшифровка>\n$text\n</расшифровка>';
+
+String _notesSource(List<String> parts) => 'Заметки по частям встречи (по порядку):\n\n${parts.join('\n\n')}';
 
 String _chunkPrompt(int index, int total, String text) =>
     '''Это часть $index из $total расшифровки встречи. Выпиши подробные заметки
@@ -293,12 +296,88 @@ Future<String> writeMeetingNotes(
     return provider.summarize(lines,
         outFile: outFile, onProgress: onProgress, onText: onText, stop: stop);
   }
+  Future<String> ask(String prompt) => provider.complete(prompt, system: _system, task: LlmTask.notes, stop: stop);
+
   onProgress?.call('Пишу заметки…');
-  final raw = await provider.complete(_fullPrompt(lines), system: _system, task: LlmTask.notes, stop: stop);
+  String raw;
+  try {
+    raw = await ask(_fullPrompt(_transcriptSource(lines.join('\n'))));
+  } on ContextLengthExceeded {
+    if (lines.length < 2) rethrow;
+    raw = await _externalNotesByParts(lines, ask, onProgress);
+  }
   final summary = cleanExternalSummary(raw);
   if (summary.isEmpty) throw const LlmException('Модель не вернула заметки в нужном формате.');
   await _saveSummary(outFile, summary, stop);
   return summary;
+}
+
+// токенизатор сервера неизвестен. берем не больше половины отклоненного текста
+// и ориентируемся на два символа на токен для русской речи
+const _externalChunkChars = _chunkTokens * 2;
+
+int _characters(String text) => text.length;
+
+List<String> _splitExternal(List<String> lines) {
+  final half = lines.fold(0, (sum, line) => sum + line.length + 1) ~/ 2;
+  return splitByTokens(lines, _characters, half.clamp(1, _externalChunkChars));
+}
+
+Future<String> _externalNotesByParts(
+  List<String> lines,
+  Future<String> Function(String) ask,
+  void Function(String)? onProgress,
+) async {
+  final chunks = _splitExternal(lines);
+  var parts = await _summarizeChunks(chunks, ask, onProgress);
+  // объединяем в пределах уже принятой сервером части, пока итоговый запрос не поместится
+  final limit = chunks.map(_characters).reduce(max);
+  while (true) {
+    onProgress?.call('Пишу заметки…');
+    try {
+      return await ask(_fullPrompt(_notesSource(parts)));
+    } on ContextLengthExceeded {
+      if (parts.length == 1) rethrow;
+      final groups = groupForMerge(parts, _characters, limit);
+      parts = await _mergeGroups(groups, ask, onProgress);
+    }
+  }
+}
+
+Future<List<String>> _summarizeChunks(
+  List<String> chunks,
+  Future<String> Function(String) ask,
+  void Function(String)? onProgress,
+) async {
+  final notes = <String>[];
+  for (var i = 0; i < chunks.length;) {
+    onProgress?.call('Сжимаю часть ${i + 1}/${chunks.length}…');
+    try {
+      final note = await ask(_chunkPrompt(i + 1, chunks.length, chunks[i]));
+      notes.add('### Часть ${i + 1}\n${note.trim()}');
+      i++;
+    } on ContextLengthExceeded {
+      // внешний сервер может отклонить и часть. повторяем только ее, не разрывая реплики
+      final lines = chunks[i].split('\n');
+      if (lines.length < 2) rethrow;
+      chunks.replaceRange(i, i + 1, _splitExternal(lines));
+    }
+  }
+  return notes;
+}
+
+Future<List<String>> _mergeGroups(
+  List<String> groups,
+  Future<String> Function(String) ask,
+  void Function(String)? onProgress,
+) async {
+  final merged = <String>[];
+  for (var i = 0; i < groups.length; i++) {
+    onProgress?.call('Объединяю заметки ${i + 1}/${groups.length}…');
+    final note = await ask(_mergePrompt(groups[i]));
+    merged.add('### Части ${i + 1}\n${note.trim()}');
+  }
+  return merged;
 }
 
 Future<void> _saveSummary(File outFile, String summary, NotesStop? stop) async {
@@ -602,16 +681,11 @@ class Summarizer {
     final chunks = await _locked(stop: stop, () async => _splitByTokens(await _ensureEngine(), lines, _chunkTokens));
     final String source;
     if (chunks.length == 1) {
-      source = '<расшифровка>\n${chunks.single}\n</расшифровка>';
+      source = _transcriptSource(chunks.single);
     } else {
-      final notes = <String>[];
-      for (var i = 0; i < chunks.length; i++) {
-        onProgress?.call('Сжимаю часть ${i + 1}/${chunks.length}…');
-        final note = await _ask(_chunkPrompt(i + 1, chunks.length, chunks[i]), onProgress: onProgress, stop: stop);
-        notes.add('### Часть ${i + 1}\n${note.trim()}');
-      }
+      Future<String> ask(String prompt) => _ask(prompt, onProgress: onProgress, stop: stop);
+      var parts = await _summarizeChunks(chunks, ask, onProgress);
       // Очень длинная встреча: заметки частей сами не помещаются в запрос — сжимаем их группами.
-      var parts = notes;
       while (parts.length > 1 &&
           await _locked(stop: stop, () async => (await _ensureEngine()).countTokens(parts.join('\n\n'))) >
               _chunkTokens) {
@@ -620,15 +694,9 @@ class Summarizer {
           final engine = await _ensureEngine();
           return groupForMerge(current, engine.countTokens, _chunkTokens);
         });
-        final merged = <String>[];
-        for (var i = 0; i < groups.length; i++) {
-          onProgress?.call('Объединяю заметки ${i + 1}/${groups.length}…');
-          final note = await _ask(_mergePrompt(groups[i]), onProgress: onProgress, stop: stop);
-          merged.add('### Части ${i + 1}\n${note.trim()}');
-        }
-        parts = merged;
+        parts = await _mergeGroups(groups, ask, onProgress);
       }
-      source = 'Заметки по частям встречи (по порядку):\n\n${parts.join('\n\n')}';
+      source = _notesSource(parts);
     }
 
     final done = <String>[];

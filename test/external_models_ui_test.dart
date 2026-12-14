@@ -273,6 +273,45 @@ void main() {
     expect(calls, isEmpty);
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
+  testWidgets('при перезапуске расшифровка без заметок завершается без запроса к модели', (tester) async {
+    allowHttp();
+    late HttpServer server;
+    late Directory dir;
+    var calls = 0;
+    await tester.runAsync(() async {
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((request) async {
+        calls++;
+        await request.drain();
+        await request.response.close();
+      });
+      final profile = summaryModelChoice.saveProfile(
+        ExternalProfile(name: 'Офис', url: 'http://127.0.0.1:${server.port}', model: 'test'),
+      );
+      summaryModelChoice.selectExternal(profile, consent: true);
+      dir = await meetingStore.create(DateTime(2026, 5, 10));
+      await File('${dir.path}/transcript.md').writeAsString('[00:01] Анна: план встречи');
+      await meetingStore.finish(dir, title: 'Новая встреча');
+      await meetingStore.setProcessing(dir, true, operation: ProcessingOperation.transcribe);
+      expect(await meetingStore.unfinished(), hasLength(1));
+    });
+    addTearDown(() async {
+      await server.close(force: true);
+      await dir.delete(recursive: true);
+      await meetingStore.sync();
+    });
+    await showPage(tester, const HomePage());
+    await waitUntil(tester, () => processingFinished(dir));
+    await tester.runAsync(() async {
+      final meeting = (await meetingStore.list()).single;
+      expect(await meeting.readTranscript(), ['[00:01] Анна: план встречи']);
+      expect(await meeting.readSummary(), isNull);
+      expect(meeting.title, 'Встреча без заметок');
+    });
+    expect(calls, 0);
+    await closePage(tester);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
   testWidgets('при запуске ручное пересоздание продолжается на прежнем сервере без смены заголовка', (tester) async {
     allowHttp();
     final calls = <String>[];
@@ -348,7 +387,7 @@ void main() {
         dirs.add(dir);
         await File('${dir.path}/transcript.md').writeAsString('[00:01] Анна: отчет за день $day');
         await meetingStore.finish(dir, title: 'Заголовок $day');
-        await meetingStore.setProcessing(dir, true, binding: model.binding, regenerate: true);
+        await meetingStore.setProcessing(dir, true, binding: model.binding, operation: ProcessingOperation.regenerate);
       }
       final second = (await meetingStore.list())[1];
       server.listen((request) async {

@@ -300,15 +300,16 @@ class _HomePageState extends State<HomePage> {
       final pending = await _store.pendingProcessing(meeting.dir);
       if (!mounted) return;
       if (pending == null) continue;
-      if (pending.regenerate) {
+      if (pending.operation == ProcessingOperation.regenerate) {
         await _regenerateNotes(meeting, binding: pending.binding);
         continue;
       }
-      final model = MeetingModel.resume(summaryModelChoice, pending.binding);
+      final summarize = pending.operation == ProcessingOperation.summarize;
+      final model = summarize ? MeetingModel.resume(summaryModelChoice, pending.binding) : null;
       await summaryModelChoice.keepDownloadFor(model?.local, () => _processRecording(
         RecordedMeeting(
           dir: meeting.dir,
-          summarize: true,
+          summarize: summarize,
           model: model,
           readSavedSummary: meeting.readSummary,
           transcribe: () async {

@@ -105,6 +105,7 @@ void main() {
     expect(stages, isNotEmpty);
     expect(title, 'Планирование отчета');
     expect(requests, hasLength(2));
+    expect(requests.last['max_tokens'], 128);
     String prompt(int index) => requests[index]['messages'].last['content'] as String;
     expect(lines.join('\n').allMatches(prompt(0)), hasLength(1));
     expect(prompt(0), contains('## Задачи'));
@@ -176,7 +177,86 @@ void main() {
     }
   });
 
-  test('ошибка контекста не вызывает повтор по частям и оставляет прежние материалы', () async {
+  test('после переполнения контекста все реплики идут по порядку, части объединяются до сохранения', () async {
+    final model = selectModel();
+    final lines = [for (var i = 0; i < 4; i++) '[00:0$i] Анна: пункт $i'];
+    await meeting.transcriptFile.writeAsString(lines.join('\n'));
+    await meeting.summaryFile.writeAsString('Прежние заметки');
+    final received = <String>[];
+    final merged = <String>[];
+    final stages = <String>[];
+    reply = (response) async {
+      expect(await meeting.readSummary(), 'Прежние заметки');
+      final prompt = requests.last['messages'].last['content'] as String;
+      final batch = prompt.split('\n').where(lines.contains).toList();
+      if (batch.length > 1 || (prompt.contains('## Кратко') && !prompt.contains('Сводка'))) {
+        response
+          ..statusCode = 400
+          ..write('{"error":{"code":"context_length_exceeded"}}');
+      } else if (batch.isNotEmpty) {
+        received.add(batch.single);
+        answer(response, 'Заметка ${received.length}');
+      } else if (prompt.contains('Сводка')) {
+        answer(response, _summary);
+      } else {
+        merged.addAll(prompt.split('\n').where((line) => line.startsWith('Заметка ')));
+        answer(response, 'Сводка ${merged.length}');
+      }
+    };
+    await model.regenerate(store, meeting, onProgress: stages.add);
+    expect(received, lines);
+    expect(merged, ['Заметка 1', 'Заметка 2', 'Заметка 3', 'Заметка 4']);
+    expect(stages, contains(startsWith('Объединяю')));
+    expect(requests.map((r) => r['model']), everyElement('test'));
+    expect(requests.map((r) => r['max_tokens']), everyElement(2048));
+    expect(await meeting.readSummary(), _summary);
+    expect(await store.unfinished(), isEmpty);
+  });
+
+  test('обрезанный ответ на часть не запускает повтор и не заменяет заметки', () async {
+    final model = selectModel();
+    await meeting.transcriptFile.writeAsString('[00:01] Я: отчет\n[00:02] Анна: завтра');
+    await meeting.summaryFile.writeAsString('Прежние заметки');
+    reply = (response) {
+      if (requests.length == 1) {
+        response.statusCode = 413;
+      } else {
+        answer(response, _summary, finishReason: 'length');
+      }
+    };
+    await expectLater(
+      model.regenerate(store, meeting),
+      throwsA(isA<LlmException>().having((e) => e.message, 'причина', contains('обрезан'))),
+    );
+    expect(requests, hasLength(2));
+    expect(await meeting.readSummary(), 'Прежние заметки');
+  });
+
+  test('остановка между частями не отправляет следующую реплику и не меняет заметки', () async {
+    final model = selectModel();
+    final stop = NotesStop();
+    await meeting.transcriptFile.writeAsString('[00:01] Я: отчет\n[00:02] Анна: завтра');
+    await meeting.summaryFile.writeAsString('Прежние заметки');
+    reply = (response) {
+      if (requests.length == 1) {
+        response.statusCode = 413;
+      } else {
+        answer(response, 'Промежуточные заметки');
+      }
+    };
+    await expectLater(
+      model.regenerate(store, meeting, stop: stop, onProgress: (_) {
+        if (requests.length == 2) stop.stop();
+      }),
+      throwsA(isA<NotesStopped>()),
+    );
+    expect(requests, hasLength(2));
+    expect(requests.last.toString(), isNot(contains('Анна: завтра')));
+    expect(await meeting.readSummary(), 'Прежние заметки');
+    expect(await store.unfinished(), isEmpty);
+  });
+
+  test('если даже одна реплика не помещается, сохраняются прежние материалы', () async {
     final model = selectModel();
     await meeting.summaryFile.writeAsString('Прежние заметки');
     await meeting.transcriptFile.writeAsString('[00:05] Я: срок завтра');
@@ -203,7 +283,7 @@ void main() {
       final processing = await store.pendingProcessing(meeting.dir);
       stop.stop();
       expect(pending?.dir.path, meeting.dir.path);
-      expect(processing?.regenerate, isTrue);
+      expect(processing?.operation, ProcessingOperation.regenerate);
       answer(response, _summary);
     };
     await expectLater(model.regenerate(store, meeting, stop: stop), throwsA(isA<NotesStopped>()));

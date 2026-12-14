@@ -583,7 +583,12 @@ class _RecorderPageState extends State<RecorderPage> {
     // Заголовок появится, когда будут заметки.
     await widget.store.finish(Directory(dir), title: 'Новая встреча', durationSeconds: duration > 0 ? duration : null);
     // Закроют приложение посреди обработки — при следующем запуске она продолжится.
-    if (summarize) await widget.store.setProcessing(Directory(dir), true, binding: model.binding);
+    await widget.store.setProcessing(
+      Directory(dir),
+      true,
+      operation: summarize ? ProcessingOperation.summarize : ProcessingOperation.transcribe,
+      binding: summarize ? model.binding : null,
+    );
 
     Future<List<String>> transcribe() async {
       Transcript? transcript;

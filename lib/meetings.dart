@@ -52,6 +52,8 @@ class Meeting {
   }
 }
 
+enum ProcessingOperation { transcribe, summarize, regenerate }
+
 /// Встречи: папки в recordings (основное хранилище) и их индекс в SQLite.
 ///
 /// Папка — источник правды: звук, расшифровка, выжимка и meeting.json лежат в ней.
@@ -118,21 +120,35 @@ class MeetingStore {
   /// Пометка «встреча ещё обрабатывается»: ставится после «Стоп», снимается, когда
   /// обработка закончена (или остановлена, или не удалась). Осталась при запуске —
   /// приложение закрыли посреди обработки, её надо продолжить.
-  Future<void> setProcessing(Directory dir, bool processing, {Map<String, String>? binding, bool regenerate = false}) =>
-      _updateMeta(dir, {
-        'processing': processing ? true : null,
-        'processingModel': processing && binding != null
-            ? {...binding, if (regenerate) 'operation': 'regenerate'}
-            : null,
-      });
+  Future<void> setProcessing(
+    Directory dir,
+    bool processing, {
+    Map<String, String>? binding,
+    ProcessingOperation operation = ProcessingOperation.summarize,
+  }) {
+    final model = switch (operation) {
+      ProcessingOperation.transcribe => {'operation': 'transcribe'},
+      ProcessingOperation.summarize => binding,
+      ProcessingOperation.regenerate => {...?binding, 'operation': 'regenerate'},
+    };
+    return _updateMeta(dir, {
+      'processing': processing ? true : null,
+      'processingModel': processing ? model : null,
+    });
+  }
 
   /// пока обрабатывалась предыдущая встреча, эту могли завершить вручную
   /// у старых локальных задач есть флаг обработки, но нет привязки
-  Future<({Object? binding, bool regenerate})?> pendingProcessing(Directory dir) async {
+  Future<({Object? binding, ProcessingOperation operation})?> pendingProcessing(Directory dir) async {
     final meta = await _readMeta(dir);
     if (meta == null || meta['processing'] != true) return null;
     final binding = meta['processingModel'];
-    return (binding: binding, regenerate: binding is Map && binding['operation'] == 'regenerate');
+    final operation = switch (binding) {
+      {'operation': 'transcribe'} => ProcessingOperation.transcribe,
+      {'operation': 'regenerate'} => ProcessingOperation.regenerate,
+      _ => ProcessingOperation.summarize,
+    };
+    return (binding: binding, operation: operation);
   }
 
   /// Встречи, обработку которых прервало закрытие приложения, сначала старые.

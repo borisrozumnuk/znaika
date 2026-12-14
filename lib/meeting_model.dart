@@ -44,7 +44,7 @@ class MeetingModel {
     void Function(String text)? onText,
     NotesStop? stop,
   }) async {
-    await store.setProcessing(meeting.dir, true, binding: binding, regenerate: true);
+    await store.setProcessing(meeting.dir, true, binding: binding, operation: ProcessingOperation.regenerate);
     var interrupted = false;
     try {
       if (!selftestMode && local != null && !modelManager.isReady(local!.package)) {

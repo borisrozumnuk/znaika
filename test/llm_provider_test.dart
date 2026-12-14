@@ -55,6 +55,7 @@ void main() {
           {'role': 'user', 'content': 'Reply with OK'},
         ],
         'stream': false,
+        'max_tokens': 32,
       });
       request.response.add(utf8.encode('{"choices":[{"message":{"content":"Готов"}}]}'));
       await request.response.close();
@@ -71,7 +72,10 @@ void main() {
     });
     final provider = OpenAiCompatibleProvider(url: url, model: 'test');
     await provider.check();
-    await expectLater(provider.complete('текст', system: '', task: LlmTask.notes), throwsA(isA<LlmException>()));
+    await expectLater(
+      provider.complete('текст', system: '', task: LlmTask.notes),
+      throwsA(isA<LlmException>().having((e) => e.message, 'причина', contains('Ответ модели обрезан'))),
+    );
   });
 
   test('пустой или некорректный ответ даже при HTTP 200 не проходит проверку', () async {
@@ -101,6 +105,7 @@ void main() {
           {'role': 'user', 'content': '[00:30] Анна: привет!'},
         ],
         'stream': false,
+        'max_tokens': 2048,
       });
       request.response.add(utf8.encode('{"choices":[{"message":{"content":"## Приветствие"}}]}'));
       await request.response.close();
@@ -165,6 +170,7 @@ void main() {
     server.listen((request) async {
       final body = jsonDecode(await utf8.decoder.bind(request).join());
       expect(body['stream'], isTrue);
+      expect(body['max_tokens'], 1024);
       final response = request.response..bufferOutput = false;
       response.headers.contentType = ContentType('text', 'event-stream', charset: 'utf-8');
       response.write(
@@ -197,7 +203,7 @@ void main() {
   test('после первого фрагмента чат сообщает об ошибке или обрыве потока и скрывает ключ', () async {
     final cases = [
       ('data: {"error":{"code":"insufficient_quota","message":"secret123"}}\n\n', 'квот'),
-      ('data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n', 'некорректный'),
+      ('data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n', 'Ответ модели обрезан'),
       ('data: {"unknown":true}\n\n', 'некорректный'),
       ('', 'некорректный'),
     ];
