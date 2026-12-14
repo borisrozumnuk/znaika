@@ -6,7 +6,7 @@ import 'dart:io';
 const dataFolderName = 'Znaika';
 
 /// Прежние имена папок данных и кэша — по идентификатору приложения: до 2026-10-13
-/// приложение называлось MeetNotes, до 1.2 папки назывались `local.experiments.znaika`.
+/// приложение называлось MeetNotes, до 1.1.1 папки назывались `local.experiments.znaika`.
 const legacyDataFolderNames = ['local.experiments.znaika', 'local.experiments.meetnotes'];
 
 /// Папка [dataFolderName] внутри системной папки [base] (Application Support или Caches).
