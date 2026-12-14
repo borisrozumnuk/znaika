@@ -105,7 +105,7 @@ void main() {
           {'role': 'user', 'content': '[00:30] Анна: привет!'},
         ],
         'stream': false,
-        'max_tokens': 2048,
+        'max_tokens': 4096,
       });
       request.response.add(utf8.encode('{"choices":[{"message":{"content":"## Приветствие"}}]}'));
       await request.response.close();
@@ -115,6 +115,62 @@ void main() {
       await provider.complete('[00:30] Анна: привет!', system: 'Составь заметки', task: LlmTask.notes),
       '## Приветствие',
     );
+  });
+
+  test('при отказе от max_tokens меняется только параметр лимита на том же сервере', () async {
+    final requests = <Map<String, dynamic>>[];
+    server.listen((request) async {
+      expect(request.uri.toString(), '/gateway/generate/chat/completions?api-version=3&org=a%2Fb');
+      expect(request.headers.value('Authorization'), 'Bearer key123');
+      final body = jsonDecode(await utf8.decodeStream(request)) as Map<String, dynamic>;
+      requests.add(body);
+      if (body.containsKey('max_tokens')) {
+        request.response
+          ..statusCode = 400
+          ..write('{"error":{"param":"max_tokens","code":"unsupported_parameter"}}');
+      } else if (body['stream'] == true) {
+        request.response.write('data: {"choices":[{"delta":{"content":"OK"}}]}\n\ndata: [DONE]\n\n');
+      } else {
+        request.response.write('{"choices":[{"message":{"content":"OK"}}]}');
+      }
+      await request.response.close();
+    });
+    final provider = OpenAiCompatibleProvider(url: url, model: 'test', apiKey: 'key123');
+    for (final (task, limit) in [(null, 32), (LlmTask.notes, 4096), (LlmTask.title, 128), (LlmTask.chat, 1024)]) {
+      requests.clear();
+      if (task == null) {
+        await provider.check();
+      } else {
+        expect(await provider.complete('текст', system: 'роль', task: task), 'OK');
+      }
+      expect(requests, hasLength(2));
+      expect(requests.first.remove('max_tokens'), limit);
+      expect(requests.last, {...requests.first, 'max_completion_tokens': limit});
+    }
+  });
+
+  test('повтор ограничен одной попыткой и только при несовместимости max_tokens', () async {
+    var calls = 0;
+    var status = 400;
+    var message = "Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens' instead.";
+    server.listen((request) async {
+      await request.drain();
+      calls++;
+      request.response
+        ..statusCode = status
+        ..write(jsonEncode({'error': {'message': message}}));
+      await request.response.close();
+    });
+    final provider = OpenAiCompatibleProvider(url: url, model: 'test');
+    await expectLater(provider.check(), throwsA(isA<LlmException>()));
+    expect(calls, 2);
+    status = 429;
+    await expectLater(provider.check(), throwsA(isA<LlmException>()));
+    expect(calls, 3);
+    status = 400;
+    message = 'context length exceeded with max_tokens';
+    await expectLater(provider.check(), throwsA(isA<ContextLengthExceeded>()));
+    expect(calls, 4);
   });
 
   test('HTTP-ошибки различимы и не показывают ключ из ответа или статуса', () async {

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -271,6 +272,68 @@ void main() {
     expect(find.textContaining('Обсудим отчет', findRichText: true), findsOneWidget);
     await closePage(tester);
     expect(calls, isEmpty);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets('отмена до завершения расшифровки сразу запрещает отправку при перезапуске', (tester) async {
+    allowHttp();
+    late Directory dir;
+    var calls = 0;
+    const line = '[00:01] Анна: план встречи';
+    await tester.runAsync(() async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        calls++;
+        await request.drain();
+        await request.response.close();
+      });
+      final profile = summaryModelChoice.saveProfile(
+        ExternalProfile(name: 'Офис', url: 'http://127.0.0.1:${server.port}', model: 'test'),
+      );
+      summaryModelChoice.selectExternal(profile, consent: true);
+      dir = await meetingStore.create(DateTime(2026, 5, 10));
+      await File('${dir.path}/transcript.md').writeAsString(line);
+      await meetingStore.finish(dir, title: 'Проверка отмены');
+    });
+    addTearDown(() async {
+      await dir.delete(recursive: true);
+      await meetingStore.sync();
+    });
+    await showPage(tester, const HomePage(), size: const Size(1280, 800));
+    final title = find.text('Проверка отмены');
+    await waitUntil(tester, () => title.evaluate().isNotEmpty);
+    final recorder = tester.widget<RecorderPage>(find.byType(RecorderPage));
+    final model = MeetingModel.current(summaryModelChoice);
+    final transcript = Completer<List<String>>();
+    late Future<void> processing;
+    await tester.runAsync(() async {
+      await meetingStore.setProcessing(dir, true, binding: model.binding);
+      processing = recorder.onRecorded(RecordedMeeting(
+        dir: dir,
+        model: model,
+        summarize: true,
+        transcribe: () => transcript.future,
+      ));
+    });
+    final cancel = find.widgetWithText(PushButton, 'Остановить');
+    await waitUntil(tester, () => cancel.evaluate().isNotEmpty);
+    expect(processingFinished(dir), isFalse);
+    await tester.tap(cancel);
+    final meta = jsonDecode(File('${dir.path}/meeting.json').readAsStringSync()) as Map;
+    expect(meta.containsKey('processing'), isFalse);
+    expect(meta.containsKey('processingModel'), isFalse);
+    expect(meta['title'], 'Проверка отмены');
+    await closePage(tester);
+    transcript.complete([line]);
+    await tester.runAsync(() => processing);
+    await showPage(tester, const HomePage());
+    await waitUntil(tester, () => title.evaluate().isNotEmpty);
+    await tester.runAsync(() async {
+      expect(await meetingStore.unfinished(), isEmpty);
+      expect(await (await meetingStore.list()).single.readTranscript(), [line]);
+    });
+    await closePage(tester);
+    expect(calls, 0);
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
   testWidgets('при перезапуске расшифровка без заметок завершается без запроса к модели', (tester) async {
@@ -576,6 +639,8 @@ Future<void> showPage(
 
 Future<void> closePage(WidgetTester tester) async {
   await tester.pump(const Duration(seconds: 5));
+  // macos_window_utils обновляет геометрию окна по таймеру после последнего кадра
+  await tester.pump(Duration.zero);
   await tester.pumpWidget(const SizedBox());
   await tester.pump(const Duration(seconds: 1));
 }

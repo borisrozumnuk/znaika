@@ -208,7 +208,7 @@ void main() {
     expect(merged, ['Заметка 1', 'Заметка 2', 'Заметка 3', 'Заметка 4']);
     expect(stages, contains(startsWith('Объединяю')));
     expect(requests.map((r) => r['model']), everyElement('test'));
-    expect(requests.map((r) => r['max_tokens']), everyElement(2048));
+    expect(requests.map((r) => r['max_tokens']), everyElement(4096));
     expect(await meeting.readSummary(), _summary);
     expect(await store.unfinished(), isEmpty);
   });

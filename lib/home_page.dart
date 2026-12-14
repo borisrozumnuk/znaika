@@ -250,7 +250,7 @@ class _HomePageState extends State<HomePage> {
       final lines = await recorded.transcribe();
       if (lines.isEmpty) {
         title = 'Встреча без речи';
-      } else if (recorded.summarize) {
+      } else if (recorded.summarize && !stop.stopped) {
         await _reload();
         update(NotesProgress(stage = 'Подготовка…'));
         title = await generateRecordedNotes(
@@ -444,13 +444,25 @@ class _HomePageState extends State<HomePage> {
         ),
       );
 
+  void _stopNotes(Meeting meeting) {
+    _notesStops[meeting.dir.path]?.stop();
+    try {
+      _store.clearProcessingSync(meeting.dir);
+    } on FileSystemException {
+      unawaited(_showError(
+        'Не удалось сохранить отмену',
+        'Обработка остановлена, но после перезапуска может возобновиться. Не закрывайте приложение до завершения расшифровки.',
+      ));
+    }
+  }
+
   MeetingActions _actionsFor(Meeting meeting) => MeetingActions(
     rename: (title) => _rename(meeting, title),
     renameSpeaker: (from, to) => _renameSpeaker(meeting, from, to),
     regenerateNotes: _notesJobs.containsKey(meeting.dir.path)
         ? null
         : () => _regenerateNotes(meeting),
-    stopNotes: () => _notesStops[meeting.dir.path]?.stop(),
+    stopNotes: () => _stopNotes(meeting),
     export: () => _export(meeting),
     saveAudio: () => _saveAudio(meeting),
     copyNotes: () => _copyNotes(meeting),

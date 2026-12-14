@@ -75,7 +75,8 @@ class OpenAiCompatibleProvider implements LlmProvider {
     bool finished = false;
     final cancelled = Completer<String>();
     stop?.onStop = () => cancelled.completeError(const NotesStopped());
-    Future<String> send() async {
+    Future<String> send({bool completionTokens = false}) async {
+      if (finished || stop?.stopped == true) throw const NotesStopped();
       final request = await client.postUrl(chatCompletionsUri(url));
       if (finished || stop?.stopped == true) throw const NotesStopped();
       request.followRedirects = false;
@@ -90,9 +91,9 @@ class OpenAiCompatibleProvider implements LlmProvider {
               {'role': 'user', 'content': prompt},
             ],
             'stream': task == LlmTask.chat,
-            'max_tokens': switch (task) {
+            (completionTokens ? 'max_completion_tokens' : 'max_tokens'): switch (task) {
               null => 32,
-              LlmTask.notes => 2048,
+              LlmTask.notes => 4096,
               LlmTask.title => 128,
               LlmTask.chat => 1024,
             },
@@ -104,7 +105,11 @@ class OpenAiCompatibleProvider implements LlmProvider {
       httpStatus = status;
       try {
         if (status < 200 || status >= 300) {
-          throw _serverError(status, await utf8.decodeStream(response));
+          final body = await utf8.decodeStream(response);
+          if (status == 400 && !completionTokens && _rejectsMaxTokens(body)) {
+            return await send(completionTokens: true);
+          }
+          throw _serverError(status, body);
         }
         if (task == LlmTask.chat) {
           return await _readChat(response, (text) {
@@ -139,6 +144,25 @@ class OpenAiCompatibleProvider implements LlmProvider {
       stop?.onStop = null;
       client.close(force: true);
     }
+  }
+
+  // некоторые серверы принимают только max_tokens, другие явно требуют его заменить
+  bool _rejectsMaxTokens(String body) {
+    var message = body;
+    try {
+      if (jsonDecode(body) case {'error': Map error}) {
+        final param = error['param'];
+        if (param != null && param != 'max_tokens') return false;
+        if (param == 'max_tokens' && error['code'] == 'unsupported_parameter') return true;
+        if (error['message'] case String text) message = text;
+      }
+    } on FormatException {
+      // прокси может вернуть текст вместо JSON
+    }
+    final detail = message.toLowerCase();
+    return detail.contains('max_tokens') &&
+        detail.contains('max_completion_tokens') &&
+        (detail.contains('unsupported') || detail.contains('not supported') || detail.contains('instead'));
   }
 
   // шлюз может вернуть ошибку с ключом как обычный текст при HTTP 200
