@@ -24,7 +24,7 @@
 ```bash
 release="$PWD/build/macos/Build/Products/Release/Znaika.app"
 tmp=$(mktemp -d /private/tmp/znaika-live.XXXXXX) || exit 1
-data="Library/Application Support/local.experiments.znaika"
+data="Library/Application Support/Znaika"
 mkdir -p "$tmp/$data" "$tmp/Library/Caches"
 cp -cR "$HOME/$data/models" "$tmp/$data/" || exit 1
 say -v Milena -o "$tmp/test.aiff" "Анна подготовит отчет к четвергу. Следующая встреча в понедельник."
@@ -52,7 +52,6 @@ znaika_check_live "$release" live
 app="$tmp/Znaika.app"
 cp -cR "$release" "$app" &&
 plutil -replace CFBundleIdentifier -string local.experiments.znaika.check "$app/Contents/Info.plist" &&
-mv "$tmp/$data" "$tmp/$data.check" &&
 codesign --force --sign - --timestamp=none "$app" &&
 codesign --verify --deep --strict "$app" &&
 znaika_check_live "$app" check

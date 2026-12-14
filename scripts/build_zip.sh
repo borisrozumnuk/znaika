@@ -101,5 +101,5 @@ cat <<EOF
      Всё равно открыть», или в Терминале:
        xattr -dr com.apple.quarantine /Applications/Znaika.app
   3. Модели (~3,7 ГБ) скачаются при первом запуске. Чтобы не качать, скопируйте папку
-     ~/Library/Application Support/local.experiments.znaika/models туда же.
+     ~/Library/Application Support/Znaika/models туда же.
 EOF

@@ -7,11 +7,11 @@ import 'note_templates.dart';
 import 'summarizer.dart';
 import 'summary_models.dart';
 
-/// Данные приложения (встречи, модели): на macOS без песочницы —
-/// ~/Library/Application Support/local.experiments.znaika.
+/// Данные приложения (встречи, модели): ~/Library/Application Support/Znaika
+/// (data_folders.dart, docs/adr/0018).
 late final Directory appSupportDir;
 
-/// Пересоздаваемое (кэш GPU-ядер Gemma): ~/Library/Caches/local.experiments.znaika.
+/// Пересоздаваемое (кэш GPU-ядер Gemma): ~/Library/Caches/Znaika.
 /// Time Machine его не бэкапит, macOS может чистить при нехватке места.
 late final Directory appCacheDir;
 

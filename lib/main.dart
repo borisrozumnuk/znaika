@@ -10,6 +10,7 @@ import 'package:macos_ui/macos_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'app_globals.dart';
+import 'data_folders.dart';
 import 'database.dart';
 import 'home_page.dart';
 import 'log.dart';
@@ -21,10 +22,14 @@ import 'ui.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await _migrateFromMeetNotes();
-  // Пути — от системы, а не от HOME: в песочнице они указывают внутрь контейнера.
-  appSupportDir = await getApplicationSupportDirectory();
-  appCacheDir = await getApplicationCacheDirectory();
+  // Системные папки — от системы, а не от HOME (так их подменяет и CFFIXED_USER_HOME);
+  // path_provider добавляет к ним идентификатор приложения — берём родителя.
+  // Прежние папки по идентификатору переезжают в «Znaika» (docs/adr/0018).
+  final home = Platform.environment['HOME'];
+  if (home != null) await migrateLegacyLogs(Directory('$home/Library/Logs'));
+  appSupportDir = await migrateDataFolder((await getApplicationSupportDirectory()).parent, log: logLine);
+  appCacheDir = await migrateDataFolder((await getApplicationCacheDirectory()).parent, log: logLine);
+  await migrateLegacyDatabase(appSupportDir);
   stdout.writeln('Данные: ${appSupportDir.path}');
   stdout.writeln('Кэш: ${appCacheDir.path}');
   await _removeLegacyCache();
@@ -77,44 +82,6 @@ Future<int> _physicalMemory() async {
     return await const MethodChannel('znaika/system').invokeMethod<int>('physicalMemory') ?? 16 << 30;
   } catch (_) {
     return 16 << 30;
-  }
-}
-
-/// До 2026-10-13 приложение называлось MeetNotes (идентификатор local.experiments.meetnotes):
-/// встречи, модели, настройки и кэш лежали в папках с этим именем. При первом запуске Znaika
-/// они переносятся переименованием — без копирования гигабайт моделей. Новая папка уже с
-/// данными — не трогаем ничего.
-Future<void> _migrateFromMeetNotes() async {
-  final home = Platform.environment['HOME'];
-  if (home == null) return;
-  Future<void> move(String from, String to) async {
-    final old = Directory(from);
-    final now = Directory(to);
-    if (!await old.exists()) return;
-    if (await now.exists()) {
-      // Пустую папку могла создать система — её заменяем.
-      if (!await now.list().isEmpty) return;
-      await now.delete();
-    }
-    await now.parent.create(recursive: true);
-    await old.rename(now.path);
-    stdout.writeln('Перенесено: $from → $to');
-  }
-
-  for (final base in ['$home/Library/Application Support', '$home/Library/Caches']) {
-    await move('$base/local.experiments.meetnotes', '$base/local.experiments.znaika');
-  }
-  await move('$home/Library/Logs/MeetNotes', '$home/Library/Logs/Znaika');
-  final data = '$home/Library/Application Support/local.experiments.znaika';
-  for (final suffix in ['', '-wal', '-shm']) {
-    final db = File('$data/meetnotes.sqlite$suffix');
-    if (await db.exists() && !await File('$data/znaika.sqlite$suffix').exists()) {
-      await db.rename('$data/znaika.sqlite$suffix');
-    }
-  }
-  final log = File('$home/Library/Logs/Znaika/meetnotes.log');
-  if (await log.exists() && !await File('$home/Library/Logs/Znaika/znaika.log').exists()) {
-    await log.rename('$home/Library/Logs/Znaika/znaika.log');
   }
 }
 
