@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:litert_lm/litert_lm.dart';
 
+import 'llm_provider.dart';
 import 'log.dart';
 
 /// Выжимка встречи встроенной Gemma 4 E4B на LiteRT-LM.
@@ -43,20 +44,22 @@ const _system = '''Ты помощник, который делает замет
 
 // Выжимка делается в два прохода, как у Foresight: маленькая модель в одном
 // запросе на всё теряет задачи собеседников и открытые вопросы.
-String _summaryPrompt(String source) => '''Сделай заметки по встрече в Markdown строго по шаблону:
-
-## Кратко
+const _summaryTemplate = '''## Кратко
 2–4 предложения: о чём встреча и чем закончилась.
 
 ## Обсуждение
 Ключевые темы списком; под каждой — главное, что сказали.
 
 ## Решения
-Что решили. Если решений не было — «Нет».
+Что решили. Если решений не было — «Нет».''';
+
+String _summaryPrompt(String source) => '''Сделай заметки по встрече в Markdown строго по шаблону:
+
+$_summaryTemplate
 
 $source''';
 
-String _actionsPrompt(String source) => '''Найди в материалах встречи задачи и открытые вопросы.
+const _actionRules = '''Найди в материалах встречи задачи и открытые вопросы.
 
 Как искать задачи: пройди по каждой реплике по порядку. Задача — это когда
 участник обещает что-то сделать, соглашается на просьбу, называет срок своей
@@ -79,19 +82,35 @@ X на встрече нет. Запиши её на X со сроком или 
 ещё раз проверь, нет ли у этого человека задачи, — и добавь её, если пропустил.
 
 Как искать открытые вопросы: что не решили, в чём участники сомневаются, что
-зависит от чужих неподтверждённых сроков или данных.
+зависит от чужих неподтверждённых сроков или данных.''';
 
-Ответь в Markdown строго по шаблону, без вступления:
-
-## Задачи
+const _actionsTemplate = '''## Задачи
 - [ ] Кто — что — срок или условие, если названы [мм:сс]
 
 ## Открытые вопросы
 - Вопрос [мм:сс]
 
-Если чего-то нет — напиши «Нет» в соответствующем разделе.
+Если чего-то нет — напиши «Нет» в соответствующем разделе.''';
+
+String _actionsPrompt(String source) => '''$_actionRules
+
+Ответь в Markdown строго по шаблону, без вступления:
+
+$_actionsTemplate
 
 $source''';
+
+String _fullPrompt(List<String> lines) => '''Сделай заметки по встрече. $_actionRules
+
+Ответь в Markdown строго по шаблону из пяти разделов, без вступления:
+
+$_summaryTemplate
+
+$_actionsTemplate
+
+<расшифровка>
+${lines.join('\n')}
+</расшифровка>''';
 
 String _chunkPrompt(int index, int total, String text) =>
     '''Это часть $index из $total расшифровки встречи. Выпиши подробные заметки
@@ -141,6 +160,21 @@ String cleanSummary(String raw, {required List<String> sections}) {
   return out.toString().replaceAll(RegExp(r'\n{3,}'), '\n\n').trim();
 }
 
+/// внешняя модель пишет все разделы за один проход и может обернуть ответ в Markdown
+String cleanExternalSummary(String raw) {
+  const sections = ['Кратко', 'Обсуждение', 'Решения', 'Задачи', 'Открытые вопросы'];
+  final clean = cleanSummary(raw.replaceAll(RegExp(r'^```.*$', multiLine: true), ''), sections: sections);
+  final blocks = <String, String>{};
+  for (final block in clean.split(RegExp(r'(?=^##\s+)', multiLine: true))) {
+    if (!block.startsWith('##')) continue;
+    final lines = block.trim().split('\n');
+    if (lines.length < 2) return '';
+    blocks[lines.first.substring(2).trim()] = block.trim();
+  }
+  if (!sections.every(blocks.containsKey)) return '';
+  return sections.map((name) => blocks[name]!).join('\n\n');
+}
+
 /// Первая строка ответа без Markdown, кавычек и точки в конце.
 String cleanTitle(String raw) {
   var title = raw.trim().split('\n').first.trim();
@@ -153,14 +187,18 @@ String cleanTitle(String raw) {
 /// и summarize завершается с [NotesStopped].
 class NotesStop {
   bool _stopped = false;
-  void Function()? _onStop;
+  void Function()? onStop;
 
   bool get stopped => _stopped;
 
-  void stop() {
+  bool _interrupted = false;
+  bool get interrupted => _interrupted;
+
+  void stop({bool interrupted = false}) {
     if (_stopped) return;
+    _interrupted = interrupted;
     _stopped = true;
-    _onStop?.call();
+    onStop?.call();
   }
 }
 
@@ -198,13 +236,13 @@ class ModelLock {
     final waiter = (ready: Completer<void>(), urgent: urgent);
     final at = urgent ? _waiters.indexWhere((w) => !w.urgent) : -1;
     at < 0 ? _waiters.add(waiter) : _waiters.insert(at, waiter);
-    stop?._onStop = () {
+    stop?.onStop = () {
       if (_waiters.remove(waiter)) waiter.ready.completeError(const NotesStopped());
     };
     try {
       await waiter.ready.future;
     } finally {
-      stop?._onStop = null;
+      stop?.onStop = null;
     }
   }
 
@@ -215,6 +253,109 @@ class ModelLock {
     } else {
       _waiters.removeAt(0).ready.complete();
     }
+  }
+}
+
+Future<String> createMeetingTitle(
+  LlmProvider provider,
+  String summary, {
+  NotesStop? stop,
+  void Function(Object error)? onError,
+}) async {
+  try {
+    if (stop?.stopped ?? false) throw const NotesStopped();
+    final title = await provider.complete(
+      _titlePrompt(summary),
+      task: LlmTask.title,
+      system: 'Ты придумываешь короткие заголовки для заметок по встречам. Пишешь по-русски.',
+      stop: stop,
+    );
+    if (stop?.stopped ?? false) throw const NotesStopped();
+    return cleanTitle(title);
+  } on NotesStopped {
+    rethrow;
+  } catch (error) {
+    onError?.call(error);
+    return '';
+  }
+}
+
+Future<String> writeMeetingNotes(
+  LlmProvider provider,
+  List<String> lines, {
+  required File outFile,
+  void Function(String stage)? onProgress,
+  void Function(String text)? onText,
+  NotesStop? stop,
+}) async {
+  if (stop?.stopped ?? false) throw const NotesStopped();
+  if (provider is LocalLlmProvider) {
+    return provider.summarize(lines,
+        outFile: outFile, onProgress: onProgress, onText: onText, stop: stop);
+  }
+  onProgress?.call('Пишу заметки…');
+  final raw = await provider.complete(_fullPrompt(lines), system: _system, task: LlmTask.notes, stop: stop);
+  final summary = cleanExternalSummary(raw);
+  if (summary.isEmpty) throw const LlmException('Модель не вернула заметки в нужном формате.');
+  await _saveSummary(outFile, summary, stop);
+  return summary;
+}
+
+Future<void> _saveSummary(File outFile, String summary, NotesStop? stop) async {
+  if (stop?.stopped ?? false) throw const NotesStopped();
+  final pending = File('${outFile.path}.tmp');
+  try {
+    await pending.writeAsString('# Заметки по встрече\n\n$summary\n');
+    // между проверкой отмены и заменой прежних заметок нельзя прерываться на await
+    if (stop?.stopped ?? false) throw const NotesStopped();
+    pending.renameSync(outFile.path);
+  } catch (_) {
+    if (await pending.exists()) await pending.delete();
+    rethrow;
+  }
+}
+
+/// все локальные задачи делят один движок и очередь, но у каждой свой файл модели
+class LocalLlmProvider implements LlmProvider {
+  const LocalLlmProvider(this._engine, {required this.file, this.onStart});
+
+  final Summarizer _engine;
+  final String file;
+  final void Function()? onStart;
+
+  Future<String> summarize(
+    List<String> lines, {
+    required File outFile,
+    void Function(String stage)? onProgress,
+    void Function(String text)? onText,
+    NotesStop? stop,
+  }) => _engine.summarize(lines, file: file, outFile: outFile, onProgress: onProgress, onText: onText, stop: stop);
+
+  @override
+  Future<String> complete(
+    String prompt, {
+    required String system,
+    required LlmTask task,
+    void Function(String textSoFar)? onText,
+    NotesStop? stop,
+  }) {
+    if (task == LlmTask.chat) {
+      return _engine.answer(prompt, system: system, file: file, onStart: onStart, onText: onText, stop: stop);
+    }
+    return _engine._exclusive(() async {
+      try {
+        return await _engine._ask(
+          prompt,
+          system: system,
+          maxOutputTokens: task == LlmTask.title ? 32 : _maxOutputTokens,
+          temperature: task == LlmTask.title ? 0.2 : 0.3,
+          onText: onText,
+          stop: stop,
+        );
+      } finally {
+        await _engine._locked(() async => _engine._backToGpu());
+      }
+    }, file: file);
   }
 }
 
@@ -269,10 +410,11 @@ class Summarizer {
   Future<T> _locked<T>(Future<T> Function() body, {bool urgent = false, NotesStop? stop}) =>
       _model.run(body, urgent: urgent, stop: stop);
 
-  Future<T> _exclusive<T>(Future<T> Function() job) {
+  Future<T> _exclusive<T>(Future<T> Function() job, {String? file}) {
+    final selected = file ?? modelFile();
     _jobs++;
     final result = _queue.then((_) {
-      _jobModel = modelFile();
+      _jobModel = selected;
       return job();
     }).whenComplete(() => _jobs--);
     _queue = result.then((_) {}, onError: (_) {});
@@ -383,7 +525,7 @@ class Summarizer {
             },
           );
       // Отмена подписки останавливает генерацию в LiteRT-LM.
-      stop?._onStop = () {
+      stop?.onStop = () {
         subscription.cancel();
         if (!done.isCompleted) done.completeError(const NotesStopped());
       };
@@ -411,7 +553,7 @@ class Summarizer {
         logLine('Gemma: на процессоре, видеокарта — снова через ${_gpuCooldown.inSeconds} с');
         _gpuCooldown *= 2;
       } finally {
-        stop?._onStop = null;
+        stop?.onStop = null;
       }
     }
   }
@@ -431,6 +573,7 @@ class Summarizer {
   /// Результат сохраняется в [outFile].
   Future<String> summarize(
     List<String> lines, {
+    String? file,
     required File outFile,
     void Function(String stage)? onProgress,
     void Function(String textSoFar)? onText,
@@ -444,7 +587,7 @@ class Summarizer {
       } finally {
         await _locked(() async => _backToGpu());
       }
-    });
+    }, file: file);
   }
 
   Future<String> _summarize(
@@ -504,7 +647,7 @@ class Summarizer {
     }
 
     final summary = done.join('\n\n');
-    await outFile.writeAsString('# Заметки по встрече\n\n$summary\n');
+    await _saveSummary(outFile, summary, stop);
     return summary;
   }
 
@@ -517,6 +660,7 @@ class Summarizer {
   Future<String> answer(
     String prompt, {
     required String system,
+    String? file,
     void Function()? onStart,
     void Function(String textSoFar)? onText,
     NotesStop? stop,
@@ -530,31 +674,12 @@ class Summarizer {
         stop: stop,
         urgent: true,
         onStart: onStart,
-        file: modelFile(),
+        file: file ?? modelFile(),
       );
     } finally {
       // Заметки посреди работы (возможно, на процессоре после перегрева) — не вмешиваемся.
       if (_jobs == 0) await _locked(() async => _backToGpu());
     }
-  }
-
-  /// Короткий заголовок встречи (3–7 слов) по готовой выжимке.
-  Future<String> makeTitle(String summary) => _exclusive(() async {
-        try {
-          return await _makeTitle(summary);
-        } finally {
-          await _locked(() async => _backToGpu());
-        }
-      });
-
-  Future<String> _makeTitle(String summary) async {
-    final raw = await _ask(
-      _titlePrompt(summary),
-      system: 'Ты придумываешь короткие заголовки для заметок по встречам. Пишешь по-русски.',
-      maxOutputTokens: 32,
-      temperature: 0.2,
-    );
-    return cleanTitle(raw);
   }
 
   void dispose() {

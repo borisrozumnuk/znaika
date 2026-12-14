@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 
@@ -32,7 +31,6 @@ class ModelManager extends ChangeNotifier {
 
   /// Пакеты, которые попросили скачать, пока шла другая загрузка.
   final _pending = <ModelPackage>[];
-  final _waiters = <String, List<Completer<void>>>{};
   Isolate? _worker;
   ReceivePort? _port;
   String? _error;
@@ -43,20 +41,20 @@ class ModelManager extends ChangeNotifier {
   DateTime _speedAt = DateTime.now();
 
   /// Выбранная модель для заметок — качается вместе с обязательными.
-  ModelPackage get summaryPackage => _summaryPackage;
-  ModelPackage _summaryPackage = llmPackage;
-  set summaryPackage(ModelPackage p) {
+  ModelPackage? get summaryPackage => _summaryPackage;
+  ModelPackage? _summaryPackage = llmPackage;
+  set summaryPackage(ModelPackage? p) {
     if (p == _summaryPackage) return;
     _summaryPackage = p;
     notifyListeners();
   }
 
   /// Что нужно для работы: распознавание, голоса и выбранная модель для заметок.
-  List<ModelPackage> get requiredPackages => [...basePackages, _summaryPackage];
+  List<ModelPackage> get requiredPackages => [...basePackages, ?_summaryPackage];
 
   PackageState stateOf(ModelPackage p) => _states[p.id]!;
   bool isReady(ModelPackage p) => stateOf(p).status == PackageStatus.ready;
-  bool get downloading => _worker != null;
+  bool get downloading => _port != null;
 
   /// Общая ошибка, не относящаяся к одному пакету (например, мало места).
   String? get error => _error;
@@ -100,14 +98,14 @@ class ModelManager extends ChangeNotifier {
     });
     for (final p in allPackages) {
       final (ready, present) = result[p.id]!;
-      _setState(p, PackageState(ready ? PackageStatus.ready : PackageStatus.missing, received: present));
+      _states[p.id] = PackageState(ready ? PackageStatus.ready : PackageStatus.missing, received: present);
     }
     notifyListeners();
   }
 
   /// Скачивает недостающие модели по порядку: маленькие первыми.
   Future<void> start() async {
-    if (_worker != null) return;
+    if (downloading) return;
     _error = null;
     final missing = requiredPackages.where((p) => !isReady(p)).toList();
     if (missing.isEmpty) return;
@@ -120,7 +118,7 @@ class ModelManager extends ChangeNotifier {
     if (isReady(p) || _pending.contains(p)) return;
     final status = stateOf(p).status;
     if (status == PackageStatus.downloading || status == PackageStatus.queued) return;
-    if (_worker != null) {
+    if (downloading) {
       _pending.add(p);
       _states[p.id] = PackageState(PackageStatus.queued, received: stateOf(p).received);
       notifyListeners();
@@ -144,28 +142,44 @@ class ModelManager extends ChangeNotifier {
   }
 
   Future<void> _spawn(List<ModelPackage> missing) async {
+    // при смене модели очередь могут отменить еще во время проверки диска
+    final port = _port = ReceivePort();
+    for (final p in missing) {
+      _states[p.id] = PackageState(PackageStatus.queued, received: stateOf(p).received);
+    }
+    notifyListeners();
+    try {
+      await _startWorker(port, missing);
+    } on Exception {
+      if (_port != port) return;
+      _error = 'Не удалось запустить загрузку моделей';
+      pause();
+    }
+  }
+
+  Future<void> _startWorker(ReceivePort port, List<ModelPackage> missing) async {
     await modelsDir.create(recursive: true);
+    if (_port != port) return;
     final remaining = missing.fold(0, (sum, p) => sum + p.size - stateOf(p).received);
     final free = await freeDiskSpace(modelsDir);
+    if (_port != port) return;
     const margin = 300 * 1024 * 1024;
     if (free != null && free < remaining + margin) {
       _error = 'Не хватает места на диске: нужно ${formatBytes(remaining + margin)}, '
           'свободно ${formatBytes(free)}.';
-      notifyListeners();
+      pause();
       return;
     }
 
-    // В «загружается» пакет переходит с первым прогрессом от изолята.
-    for (final p in missing) {
-      _states[p.id] = PackageState(PackageStatus.queued, received: stateOf(p).received);
-    }
     speed = 0;
     _speedBytes = _allReceived;
     _speedAt = DateTime.now();
-    notifyListeners();
-
-    final port = _port = ReceivePort();
-    _worker = await Isolate.spawn(_downloadWorker, (port.sendPort, modelsDir.path, [for (final p in missing) p.id]));
+    final worker = await Isolate.spawn(_downloadWorker, (port.sendPort, modelsDir.path, [for (final p in missing) p.id]));
+    if (_port != port) {
+      worker.kill(priority: Isolate.immediate);
+      return;
+    }
+    _worker = worker;
     port.listen(_onMessage);
   }
 
@@ -183,14 +197,6 @@ class ModelManager extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Ждёт, пока пакет будет готов (например, Gemma для выжимки).
-  Future<void> waitFor(ModelPackage p) {
-    if (isReady(p)) return Future.value();
-    final waiter = Completer<void>();
-    _waiters.putIfAbsent(p.id, () => []).add(waiter);
-    return waiter.future;
-  }
-
   @override
   void dispose() {
     _stopWorker();
@@ -203,7 +209,7 @@ class ModelManager extends ChangeNotifier {
         _states[id] = PackageState(PackageStatus.downloading, received: received);
         _updateSpeed();
       case ('ready', final String id):
-        _setState(_package(id), PackageState(PackageStatus.ready, received: _package(id).size));
+        _states[id] = PackageState(PackageStatus.ready, received: _package(id).size);
       case ('failed', final String id, final String error):
         _states[id] = PackageState(PackageStatus.failed, received: stateOf(_package(id)).received, error: error);
         // Остальные пакеты в очереди не начаты: возвращаем их в «ожидает».
@@ -233,15 +239,6 @@ class ModelManager extends ChangeNotifier {
     speed = speed == 0 ? instant : speed * 0.7 + instant * 0.3;
     _speedBytes = _allReceived;
     _speedAt = now;
-  }
-
-  void _setState(ModelPackage p, PackageState state) {
-    _states[p.id] = state;
-    if (state.status == PackageStatus.ready) {
-      for (final waiter in _waiters.remove(p.id) ?? const <Completer<void>>[]) {
-        waiter.complete();
-      }
-    }
   }
 
   ModelPackage _package(String id) => allPackages.firstWhere((p) => p.id == id);

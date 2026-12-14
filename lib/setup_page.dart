@@ -3,10 +3,12 @@ import 'package:flutter/services.dart';
 import 'package:macos_ui/macos_ui.dart';
 
 import 'app_globals.dart';
+import 'external_models.dart';
 import 'log.dart';
 import 'model_cards.dart';
 import 'model_manager.dart';
 import 'model_manifest.dart';
+import 'summary_models.dart';
 import 'ui.dart';
 
 /// Экран первого запуска: загрузка моделей и выбор модели для заметок.
@@ -161,8 +163,8 @@ class _SetupBody extends StatelessWidget {
       ),
       const SizedBox(height: Gap.related),
       Text(
-        'Запись, расшифровка и заметки работают прямо на этом Mac, без интернета. '
-        'Для этого один раз нужно скачать модели — ${formatBytes(models.totalSize)}.',
+        'Запись и расшифровка работают на этом Mac. '
+        'Размер загрузки - ${formatBytes(models.totalSize)}',
         textAlign: TextAlign.center,
         style: typography.body.copyWith(color: secondaryLabel(context)),
       ),
@@ -190,17 +192,32 @@ class _SetupBody extends StatelessWidget {
           children: [
             Text('Модель для заметок', style: typography.headline),
             Text(
-              'Скачается выбранная. Сменить её можно и потом — щелчком по названию модели в окне.',
+              'Gemma работает на Mac без интернета. Для заметок и чата можно '
+              'выбрать внешний сервер и обойтись без загрузки Gemma',
               style: typography.callout.copyWith(
                 color: secondaryLabel(context),
               ),
             ),
             const SizedBox(height: Gap.related),
-            _SummaryModelPicker(
-              chosen: summaryModelChoice.chosen,
-              models: models,
-              onSelect: _choose,
-            ),
+            if (summaryModelChoice.external == null)
+              _SummaryModelPicker(
+                chosen: summaryModelChoice.chosen,
+                models: models,
+                onSelect: (model) => summaryModelChoice.select(model, restart: true),
+              )
+            else
+              Align(
+                alignment: Alignment.centerLeft,
+                child: PushButton(
+                  controlSize: ControlSize.regular,
+                  secondary: true,
+                  onPressed: () => summaryModelChoice.select(summaryModelChoice.chosen, restart: true),
+                  child: Text('Выбрать ${summaryModelChoice.chosen.name}'),
+                ),
+              ),
+            const SizedBox(height: Gap.small),
+            if (summaryModelChoice.unsaved) const UnsavedModelWarning(),
+            const ExternalModels(),
           ],
         ),
       ),
@@ -248,20 +265,6 @@ class _SetupBody extends StatelessWidget {
         ),
       ],
     ];
-  }
-}
-
-extension on _SetupBody {
-  /// Другая модель для заметок: если загрузка уже идёт — перезапускаем её с новой моделью
-  /// (начатый файл прежней остаётся на диске для докачки).
-  void _choose(SummaryModel model) {
-    if (summaryModelChoice.chosen.id == model.id) return;
-    final wasDownloading = models.downloading;
-    summaryModelChoice.select(model);
-    if (wasDownloading) {
-      models.pause();
-      models.start();
-    }
   }
 }
 

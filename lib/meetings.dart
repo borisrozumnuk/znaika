@@ -118,8 +118,22 @@ class MeetingStore {
   /// Пометка «встреча ещё обрабатывается»: ставится после «Стоп», снимается, когда
   /// обработка закончена (или остановлена, или не удалась). Осталась при запуске —
   /// приложение закрыли посреди обработки, её надо продолжить.
-  Future<void> setProcessing(Directory dir, bool processing) =>
-      _updateMeta(dir, {'processing': processing ? true : null});
+  Future<void> setProcessing(Directory dir, bool processing, {Map<String, String>? binding, bool regenerate = false}) =>
+      _updateMeta(dir, {
+        'processing': processing ? true : null,
+        'processingModel': processing && binding != null
+            ? {...binding, if (regenerate) 'operation': 'regenerate'}
+            : null,
+      });
+
+  /// пока обрабатывалась предыдущая встреча, эту могли завершить вручную
+  /// у старых локальных задач есть флаг обработки, но нет привязки
+  Future<({Object? binding, bool regenerate})?> pendingProcessing(Directory dir) async {
+    final meta = await _readMeta(dir);
+    if (meta == null || meta['processing'] != true) return null;
+    final binding = meta['processingModel'];
+    return (binding: binding, regenerate: binding is Map && binding['operation'] == 'regenerate');
+  }
 
   /// Встречи, обработку которых прервало закрытие приложения, сначала старые.
   Future<List<Meeting>> unfinished() async => [

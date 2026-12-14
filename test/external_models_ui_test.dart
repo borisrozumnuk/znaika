@@ -1,0 +1,557 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:drift/native.dart';
+import 'package:flutter/material.dart' show ThemeMode;
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:macos_ui/macos_ui.dart';
+import 'package:meet_capture/meet_capture.dart';
+import 'package:znaika/app_globals.dart';
+import 'package:znaika/database.dart';
+import 'package:znaika/external_profile.dart';
+import 'package:znaika/home_page.dart';
+import 'package:znaika/meeting_model.dart';
+import 'package:znaika/meetings.dart';
+import 'package:znaika/summarizer.dart';
+import 'package:znaika/model_manager.dart';
+import 'package:znaika/model_manifest.dart';
+import 'package:znaika/recorder_page.dart';
+import 'package:znaika/setup_page.dart';
+import 'package:znaika/transcriber.dart';
+
+const _notes =
+    '## Кратко\nПлан [00:01]\n\n## Обсуждение\nСроки\n\n## Решения\nНет\n\n## Задачи\nНет\n\n## Открытые вопросы\nНет';
+
+bool processingFinished(Directory dir) {
+  final json = File('${dir.path}/meeting.json').readAsStringSync();
+  return json.trimRight().endsWith('}') && !json.contains('"processing"');
+}
+
+void main() {
+  late AppDatabase database;
+  setUpAll(() async {
+    appSupportDir = await Directory.systemTemp.createTemp('external_models_ui');
+    appCacheDir = Directory('${appSupportDir.path}/cache');
+    database = AppDatabase(NativeDatabase.memory());
+    meetingStore = MeetingStore(Directory('${appSupportDir.path}/recordings'), database);
+    modelManager = ModelManager(Directory(modelsDir));
+    await modelManager.check();
+  });
+  tearDownAll(() async {
+    await database.close();
+    await appSupportDir.delete(recursive: true);
+  });
+
+  setUp(() {
+    summaryModelChoice.select(gemmaE4b);
+    for (final profile in summaryModelChoice.profiles) {
+      summaryModelChoice.deleteProfile(profile);
+    }
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    for (final name in ['macos_window_utils/window_manipulator', 'macos_window_utils/ns_window_delegate']) {
+      messenger.setMockMethodCallHandler(MethodChannel(name), (_) async => null);
+    }
+    messenger.setMockMethodCallHandler(SystemChannels.menu, (_) async => null);
+    messenger.setMockMethodCallHandler(const MethodChannel('appkit_ui_element_colors'), (call) async {
+      if (call.method == 'getColor') return 0xFF007AFF;
+      final components = ((call.arguments as Map)['components'] as List).cast<String>();
+      return {for (final c in components) c: c.contains('alpha') ? 1.0 : 0.5};
+    });
+  });
+
+  testWidgets('первый запуск - профиль можно сохранить без проверки и без смены модели', (tester) async {
+    await showPage(tester, SetupPage(models: modelManager, onContinue: () {}));
+    await press(tester, 'Добавить модель');
+    await enter(tester, 0, 'Сервер команды');
+    await enter(tester, 1, 'https://example.test/gateway/v2/chat?team=alpha');
+    await enter(tester, 2, 'secret');
+    await enter(tester, 3, 'team-model');
+    bool masked() => tester.widget<EditableText>(find.byType(EditableText).at(2)).obscureText;
+    expect(masked(), isTrue);
+    await press(tester, 'Показать');
+    expect(masked(), isFalse);
+    await press(tester, 'Скрыть');
+    expect(masked(), isTrue);
+    await press(tester, 'Сохранить');
+    expect(find.text('Сервер команды'), findsOneWidget);
+    expect(find.text('team-model'), findsOneWidget);
+    expect(summaryModelChoice.external, isNull);
+    expect(summaryModelChoice.profiles.single.url, 'https://example.test/gateway/v2/chat?team=alpha');
+    await press(tester, 'Изменить');
+    await enter(tester, 0, 'Другое название');
+    await press(tester, 'Отмена');
+    expect(find.text('Сервер команды'), findsOneWidget);
+    await closePage(tester);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets('при сбое записи выбора приложение предупреждает и переходит на локальную модель', (tester) async {
+    final profile = summaryModelChoice.saveProfile(
+      const ExternalProfile(name: 'Офис', url: 'https://example.test', model: 'one'),
+    );
+    summaryModelChoice.selectExternal(profile, consent: true);
+    final settings = summaryModelChoice.settingsFile;
+    final blocked = Directory(settings.path);
+    settings.deleteSync();
+    blocked.createSync();
+    try {
+      await showPage(tester, SetupPage(models: modelManager, onContinue: () {}));
+      await press(tester, 'Выбрать ${summaryModelChoice.chosen.name}');
+      expect(summaryModelChoice.external, isNull);
+      expect(find.textContaining('Не удалось сохранить выбор'), findsOneWidget);
+    } finally {
+      blocked.deleteSync();
+    }
+    await press(tester, 'Повторить сохранение');
+    expect(find.textContaining('Не удалось сохранить выбор'), findsNothing);
+    expect(jsonDecode(settings.readAsStringSync())['summaryModel'], summaryModelChoice.chosen.id);
+    await closePage(tester);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets('проверка удаленного HTTP требует согласия и не сохраняет введенные настройки', (tester) async {
+    await showPage(tester, SetupPage(models: modelManager, onContinue: () {}));
+    await press(tester, 'Добавить модель');
+    await enter(tester, 0, 'Тест');
+    await enter(tester, 1, 'broken');
+    await enter(tester, 2, 'fake');
+    await enter(tester, 3, 'model');
+    await press(tester, 'Сохранить');
+    expect(find.textContaining('базовый URL'), findsOneWidget);
+    await enter(tester, 1, 'http://example.test/gateway');
+    await press(tester, 'Проверить');
+    expect(find.textContaining('без шифрования'), findsOneWidget);
+    expect(find.text('http://example.test/gateway/chat/completions'), findsOneWidget);
+    expect(find.textContaining('Reply with OK'), findsOneWidget);
+    await press(tester, 'Отмена');
+    expect(summaryModelChoice.profiles, isEmpty);
+    await press(tester, 'Сохранить');
+    await press(tester, 'Удалить');
+    expect(summaryModelChoice.profiles, isEmpty);
+    await closePage(tester);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets('форма отбрасывает запоздалый ответ и сбрасывает результат при изменении ключа', (tester) async {
+    allowHttp();
+    final responses = <HttpResponse>[];
+    late HttpServer server;
+    await tester.runAsync(() async {
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((request) async {
+        await request.drain<void>();
+        responses.add(request.response);
+      });
+    });
+    addTearDown(() => server.close(force: true));
+
+    await showPage(tester, SetupPage(models: modelManager, onContinue: () {}));
+    await press(tester, 'Добавить модель');
+    await enter(tester, 0, 'Тест');
+    await enter(tester, 1, 'http://127.0.0.1:${server.port}/test');
+    await enter(tester, 3, 'old-model');
+    await press(tester, 'Проверить');
+    await waitUntil(tester, () => responses.isNotEmpty);
+    await enter(tester, 3, 'new-model');
+    expect(find.textContaining('Проверяю подключение'), findsNothing);
+    await press(tester, 'Проверить');
+    await waitUntil(tester, () => responses.length == 2);
+    await tester.runAsync(() async {
+      responses.last.write('{"choices":[{"message":{"content":"yes"}}]}');
+      await responses.last.close();
+      responses.first.statusCode = 401;
+      await responses.first.close();
+    });
+    await waitUntil(tester, () => find.text('Модель ответила').evaluate().isNotEmpty);
+    expect(find.textContaining('401'), findsNothing);
+    await enter(tester, 0, 'Другое название');
+    expect(find.text('Модель ответила'), findsOneWidget);
+    await enter(tester, 2, 'fake');
+    expect(find.text('Модель ответила'), findsNothing);
+    expect(summaryModelChoice.profiles, isEmpty);
+    await press(tester, 'Отмена');
+    await closePage(tester);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  for (final size in [const Size(760, 520), const Size(1280, 800)]) {
+    for (final mode in [ThemeMode.light, ThemeMode.dark]) {
+      testWidgets('оба экрана выбора модели - ${size.width}, ${mode.name}', (tester) async {
+        final name = 'Сервер команды ' * 6;
+        final url = 'https://example.test/${'path/' * 20}chat/completions?team=alpha';
+        final profile = summaryModelChoice.saveProfile(ExternalProfile(name: name.trim(), url: url, model: 'test'));
+        await showPage(
+          tester,
+          SetupPage(models: modelManager, onContinue: () {}),
+          mode: mode,
+          size: size,
+        );
+        await press(tester, 'Изменить');
+        await press(tester, 'Отмена');
+        await closePage(tester);
+        await showPage(tester, const HomePage(), mode: mode, size: size);
+        await tester.tap(find.text('Gemma 4 E4B'));
+        await tester.pumpAndSettle();
+        expect(find.text('Локальные модели'), findsOneWidget);
+        expect(find.text('Внешние модели'), findsOneWidget);
+        await press(tester, 'Изменить');
+        await press(tester, 'Сохранить');
+        await press(tester, 'Выбрать');
+        expect(find.text(url), findsOneWidget);
+        await press(tester, 'Разрешить');
+        await press(tester, 'Готово');
+        expect(summaryModelChoice.external?.id, profile.id);
+        expect(find.text(name.trim()), findsWidgets);
+        expect(find.byWidgetPredicate((w) => w is MacosTooltip && w.message.contains('example.test')), findsWidgets);
+        await closePage(tester);
+      }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+    }
+  }
+
+  testWidgets('при первом запуске текст уходит на сервер только с согласия для конкретного адреса', (tester) async {
+    const url = 'http://example.test/my/v4/?team=alpha';
+    const newUrl = 'https://api.z.ai/api/paas/v4';
+    summaryModelChoice.saveProfile(const ExternalProfile(name: 'Сервер', url: url, model: 'test'));
+    await showPage(
+      tester,
+      SetupPage(models: modelManager, onContinue: () {}),
+      mode: ThemeMode.dark,
+    );
+    await press(tester, 'Выбрать');
+    expect(find.text('http://example.test/my/v4/chat/completions?team=alpha'), findsOneWidget);
+    expect(find.textContaining('без шифрования'), findsOneWidget);
+    expect(find.textContaining('таймкодами'), findsOneWidget);
+    await press(tester, 'Отмена');
+    expect(summaryModelChoice.external, isNull);
+    await press(tester, 'Выбрать');
+    await press(tester, 'Разрешить');
+    expect(find.text('Используется'), findsOneWidget);
+    expect(modelManager.requiredPackages, basePackages);
+    expect(find.textContaining('Размер загрузки - ${formatBytes(modelManager.totalSize)}'), findsOneWidget);
+    expect(tester.widget<PushButton>(find.widgetWithText(PushButton, 'Удалить')).onPressed, isNull);
+    await press(tester, 'Изменить');
+    await enter(tester, 1, newUrl);
+    await press(tester, 'Сохранить');
+    expect(find.text('https://api.z.ai/api/paas/v4/chat/completions'), findsOneWidget);
+    expect(find.textContaining('таймкодами'), findsOneWidget);
+    await press(tester, 'Отмена');
+    expect(summaryModelChoice.external?.url, url);
+    await press(tester, 'Сохранить');
+    await press(tester, 'Разрешить');
+    expect(summaryModelChoice.external?.url, newUrl);
+    await press(tester, 'Выбрать Gemma 4 E4B');
+    expect(summaryModelChoice.external, isNull);
+    await press(tester, 'Выбрать');
+    expect(find.text('Используется'), findsOneWidget);
+    await closePage(tester);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets('при записи с внешней моделью расшифровка видна без запросов к серверу', (tester) async {
+    allowHttp();
+    final calls = <Uri>[];
+    await tester.runAsync(() async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      server.listen((request) async {
+        calls.add(request.uri);
+        await request.response.close();
+      });
+      final profile = summaryModelChoice.saveProfile(
+        ExternalProfile(name: 'Офис', url: 'http://127.0.0.1:${server.port}', model: 'test'),
+      );
+      summaryModelChoice.selectExternal(profile, consent: true);
+    });
+    debugRecorderDemo = (
+      elapsed: const Duration(minutes: 3),
+      micDevice: 'Микрофон',
+      lines: const [Utterance(1, 3, 'Я', 'Обсудим отчет')],
+      partial: null,
+      levels: const CaptureLevels(),
+    );
+    addTearDown(() => debugRecorderDemo = null);
+    await showPage(tester, const HomePage(), size: const Size(1280, 800));
+    expect(find.textContaining('Обсудим отчет', findRichText: true), findsOneWidget);
+    await closePage(tester);
+    expect(calls, isEmpty);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets('при запуске ручное пересоздание продолжается на прежнем сервере без смены заголовка', (tester) async {
+    allowHttp();
+    final calls = <String>[];
+    late HttpServer server;
+    late Meeting meeting;
+    final stop = NotesStop();
+    await tester.runAsync(() async {
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((request) async {
+        calls.add('${request.uri.path} ${await utf8.decodeStream(request)}');
+        if (calls.length == 1) stop.stop(interrupted: true);
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(
+          jsonEncode({
+            'choices': [
+              {
+                'message': {'content': _notes},
+              },
+            ],
+          }),
+        );
+        await request.response.close();
+      });
+      final url = 'http://127.0.0.1:${server.port}';
+      final profile = summaryModelChoice.saveProfile(ExternalProfile(name: 'Офис', url: '$url/a', model: 'one'));
+      summaryModelChoice.selectExternal(profile, consent: true);
+      final dir = await meetingStore.create(DateTime(2026, 5, 10));
+      await File('${dir.path}/transcript.md').writeAsString('[00:01] Анна: план встречи');
+      await File('${dir.path}/summary.md').writeAsString('Старые заметки');
+      await meetingStore.finish(dir, title: 'Мой заголовок');
+      meeting = (await meetingStore.list()).single;
+      await expectLater(
+        MeetingModel.current(summaryModelChoice).regenerate(meetingStore, meeting, stop: stop),
+        throwsA(isA<NotesStopped>()),
+      );
+      final other = summaryModelChoice.saveProfile(ExternalProfile(name: 'Дом', url: '$url/b', model: 'two'));
+      summaryModelChoice.selectExternal(other, consent: true);
+    });
+    addTearDown(() async {
+      await server.close(force: true);
+      await meeting.dir.delete(recursive: true);
+      await meetingStore.sync();
+    });
+    await showPage(tester, const HomePage());
+    await waitUntil(tester, () => calls.length >= 2);
+    await waitUntil(tester, () => processingFinished(meeting.dir));
+    expect(calls, hasLength(2));
+    expect(calls.last, startsWith('/a/chat/completions '));
+    expect(calls.last, contains('план встречи'));
+    expect(calls.last, isNot(contains('Старые заметки')));
+    await tester.runAsync(() async {
+      expect(await meeting.readSummary(), _notes);
+      expect((await meetingStore.list()).single.title, 'Мой заголовок');
+    });
+    await closePage(tester);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets('очередь пропускает встречу, завершенную вручную во время восстановления', (tester) async {
+    allowHttp();
+    final dirs = <Directory>[];
+    final calls = <String>[];
+    late HttpServer server;
+    late MeetingModel model;
+    await tester.runAsync(() async {
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final profile = summaryModelChoice.saveProfile(
+        ExternalProfile(name: 'Офис', url: 'http://127.0.0.1:${server.port}', model: 'test'),
+      );
+      summaryModelChoice.selectExternal(profile, consent: true);
+      model = MeetingModel.current(summaryModelChoice);
+      for (var day = 1; day <= 3; day++) {
+        final dir = await meetingStore.create(DateTime(2026, 5, day));
+        dirs.add(dir);
+        await File('${dir.path}/transcript.md').writeAsString('[00:01] Анна: отчет за день $day');
+        await meetingStore.finish(dir, title: 'Заголовок $day');
+        await meetingStore.setProcessing(dir, true, binding: model.binding, regenerate: true);
+      }
+      final second = (await meetingStore.list())[1];
+      server.listen((request) async {
+        calls.add(await utf8.decodeStream(request));
+        if (calls.length == 1) await model.regenerate(meetingStore, second);
+        request.response.headers.contentType = ContentType.json;
+        request.response.write(jsonEncode({
+          'choices': [
+            {'message': {'content': _notes}},
+          ],
+        }));
+        await request.response.close();
+      });
+    });
+    addTearDown(() async {
+      await server.close(force: true);
+      for (final dir in dirs) {
+        await dir.delete(recursive: true);
+      }
+      await meetingStore.sync();
+    });
+    await showPage(tester, const HomePage());
+    await waitUntil(tester, () => calls.length >= 2);
+    await waitUntil(tester, () => calls.length >= 3);
+    await waitUntil(tester, () => processingFinished(dirs.last));
+    expect(calls, hasLength(3));
+    expect(calls.where((body) => body.contains('отчет за день 2')), hasLength(1));
+    await tester.runAsync(() async {
+      expect((await meetingStore.list())[1].title, 'Заголовок 2');
+      expect(await meetingStore.unfinished(), isEmpty);
+    });
+    await closePage(tester);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+
+  testWidgets('чат без Gemma - поток, ссылки, остановка и смена получателя без передачи истории', (tester) async {
+    allowHttp();
+    final requests = <({String path, String body, HttpResponse response})>[];
+    late HttpServer server;
+    late Directory dir;
+    await tester.runAsync(() async {
+      server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((request) async {
+        final body = await utf8.decodeStream(request);
+        request.response.bufferOutput = false;
+        requests.add((path: request.uri.path, body: body, response: request.response));
+      });
+      dir = await meetingStore.create(DateTime(2026, 5, 10));
+      await File('${dir.path}/transcript.md').writeAsString('[00:01] Анна: Проведу демо в пятницу.');
+      await meetingStore.finish(dir, title: 'План показа');
+    });
+    addTearDown(() async {
+      await dir.delete(recursive: true);
+      await meetingStore.sync();
+    });
+    addTearDown(() => server.close(force: true));
+    final url = 'http://127.0.0.1:${server.port}';
+    await showPage(tester, const HomePage());
+    await waitUntil(tester, () => find.text('План показа').evaluate().isNotEmpty);
+    final profile = summaryModelChoice.saveProfile(ExternalProfile(name: 'Команда', url: '$url/v4', model: 'chat'));
+    summaryModelChoice.selectExternal(profile, consent: true);
+    await waitUntil(
+      tester,
+      () =>
+          find.byWidgetPredicate((w) => w is MacosTooltip && w.message.startsWith('Чат заработает')).evaluate().isEmpty,
+    );
+    await tester.tap(find.text('Чат'));
+    await tester.pumpAndSettle();
+    expect(find.text('Спросите о прошедших встречах'), findsOneWidget);
+    expect(find.textContaining('сервер'), findsOneWidget);
+
+    final sendButton = find.byWidgetPredicate((w) => w is MacosIconButton && w.semanticLabel == 'Отправить вопрос');
+    Future<void> ask(String text) async {
+      await tester.enterText(find.byType(MacosTextField).last, text);
+      await tester.pump();
+      await tester.tap(sendButton);
+      await tester.pump();
+    }
+
+    Future<void> send(String chunk, {bool done = false}) async {
+      await tester.runAsync(() async {
+        final response = requests.last.response;
+        response.add(utf8.encode('data: {"choices":[{"delta":{"content":"$chunk"}}]}\n\n'));
+        await response.flush();
+        if (done) {
+          response.write('data: [DONE]\n\n');
+          await response.close();
+        }
+      });
+    }
+
+    await ask('Когда демонстрация?');
+    await waitUntil(tester, () => requests.isNotEmpty);
+    expect(requests.single.body, contains('Проведу демо'));
+    expect(requests.single.body, contains('Когда демонстрация?'));
+    expect(jsonDecode(requests.single.body)['stream'], isTrue);
+    await send('Ждем в пятницу');
+    await waitUntil(tester, () => find.text('Ждем в пятницу', findRichText: true).evaluate().isNotEmpty);
+    await send(' [1]', done: true);
+    await waitUntil(tester, () => find.text('Источники').evaluate().isNotEmpty);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('План показа').last);
+    await waitUntil(tester, () => find.textContaining('Расшифровка').evaluate().isNotEmpty);
+    await tester.tap(find.text('Чат'));
+    await tester.pumpAndSettle();
+    await ask('А кто будет?');
+    // смена получателя до завершения локального поиска применяется к следующему вопросу
+    summaryModelChoice.saveProfile(profile.copyWith(url: '$url/other'), consent: true);
+    await waitUntil(tester, () => requests.length == 2);
+    expect(requests.last.path, '/v4/chat/completions');
+    expect(requests.last.body, contains('Когда демонстрация?'));
+    expect(requests.last.body, contains('Ждем в пятницу'));
+    await send('Ответ первого сервера');
+    await waitUntil(tester, () => find.text('Ответ первого сервера', findRichText: true).evaluate().isNotEmpty);
+    await tester.tap(find.byWidgetPredicate((w) => w is MacosIconButton && w.semanticLabel == 'Остановить ответ'));
+    await tester.pumpAndSettle();
+    await send('Опоздал', done: true);
+    await tester.pump();
+    expect(find.textContaining('Опоздал', findRichText: true), findsNothing);
+
+    await ask('Что решили?');
+    await waitUntil(tester, () => requests.length == 3);
+    expect(requests.last.path, '/other/chat/completions');
+    expect(requests.last.body, contains('Что решили?'));
+    expect(requests.last.body, isNot(contains('Когда демонстрация?')));
+    expect(requests.last.body, isNot(contains('Ждем в пятницу')));
+    expect(requests.last.body, isNot(contains('А кто будет?')));
+    expect(requests.last.body, isNot(contains('Ответ первого сервера')));
+    await send('Ответ второго сервера', done: true);
+    await waitUntil(tester, () => find.text('Ответ второго сервера', findRichText: true).evaluate().isNotEmpty);
+    await waitUntil(tester, () => sendButton.evaluate().isNotEmpty);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(MacosTextField).last, 'Черновик вопроса');
+    await tester.tap(find.text('Новая запись'));
+    await tester.pumpAndSettle();
+    final other = summaryModelChoice.saveProfile(
+      ExternalProfile(name: 'Другой профиль', url: '$url/other', model: 'chat'),
+    );
+    summaryModelChoice.selectExternal(other, consent: true);
+    await tester.pump();
+    await tester.tap(find.text('Чат'));
+    await tester.pumpAndSettle();
+    expect(find.text('Спросите о прошедших встречах'), findsOneWidget);
+    expect(find.text('Черновик вопроса'), findsOneWidget);
+    await ask('Дальше?');
+    await waitUntil(tester, () => requests.length == 4);
+    expect(requests.last.body, isNot(contains('Ответ второго сервера')));
+    expect(requests.last.body, isNot(contains('Что решили?')));
+    await send('Готово', done: true);
+    await waitUntil(tester, () => find.text('Готово', findRichText: true).evaluate().isNotEmpty);
+    await waitUntil(tester, () => sendButton.evaluate().isNotEmpty);
+    await closePage(tester);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+}
+
+Future<void> waitUntil(WidgetTester tester, bool Function() done) async {
+  for (var i = 0; i < 100 && !done(); i++) {
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 10)));
+    await tester.pump();
+  }
+  expect(done(), isTrue);
+}
+
+void allowHttp() {
+  final old = HttpOverrides.current;
+  HttpOverrides.global = _LoopbackHttp();
+  addTearDown(() => HttpOverrides.global = old);
+}
+
+// в тесте с локальным сервером отключаем встроенный ответ HTTP 400 от flutter_test
+class _LoopbackHttp extends HttpOverrides {}
+
+Future<void> showPage(
+  WidgetTester tester,
+  Widget home, {
+  ThemeMode mode = ThemeMode.light,
+  Size size = const Size(760, 520),
+}) async {
+  tester.view.physicalSize = size;
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(
+    MacosApp(theme: MacosThemeData.light(), darkTheme: MacosThemeData.dark(), themeMode: mode, home: home),
+  );
+  await tester.pumpAndSettle();
+}
+
+Future<void> closePage(WidgetTester tester) async {
+  await tester.pump(const Duration(seconds: 5));
+  await tester.pumpWidget(const SizedBox());
+  await tester.pump(const Duration(seconds: 1));
+}
+
+Future<void> press(WidgetTester tester, String label) async {
+  final button = find.widgetWithText(PushButton, label).last;
+  await tester.ensureVisible(button);
+  await tester.pumpAndSettle();
+  await tester.tap(button);
+  await tester.pumpAndSettle();
+}
+
+Future<void> enter(WidgetTester tester, int field, String value) async {
+  final input = find.byType(MacosTextField).at(field);
+  await tester.ensureVisible(input);
+  await tester.enterText(input, value);
+  await tester.pump();
+}

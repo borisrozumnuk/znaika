@@ -1,37 +1,108 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'package:flutter/cupertino.dart';
 import 'package:macos_ui/macos_ui.dart';
 
 import 'app_globals.dart';
+import 'external_models.dart';
+import 'external_profile.dart';
 import 'model_cards.dart';
 import 'model_manager.dart';
 import 'model_manifest.dart';
+import 'summarizer.dart';
 import 'ui.dart';
 
-/// Какой моделью писать заметки. Выбор хранится в settings.json рядом с встречами;
-/// пока пользователь не выбирал — рекомендованная для этого Mac ([recommend]).
-/// Выбранная модель качается вместе с обязательными; пока она не скачана, заметки
-/// пишет другая скачанная, если такая есть.
+/// выбранная локальная модель или внешний профиль с согласием для его URL
 class SummaryModelChoice extends ChangeNotifier {
   SummaryModelChoice(this.settingsFile) {
     try {
       final settings = jsonDecode(settingsFile.readAsStringSync()) as Map;
+      if (settings['externalProfiles'] case final List entries) {
+        for (final entry in entries) {
+          final profile = ExternalProfile.fromJson(entry);
+          if (profile == null || summaryModels.any((m) => m.id == profile.id)) {
+            continue;
+          }
+          _profiles[profile.id] = profile;
+          if (entry['approvedUrl'] == profile.endpoint) _approved[profile.id] = profile.endpoint;
+        }
+      }
       final id = settings['summaryModel'];
-      if (summaryModels.any((m) => m.id == id)) {
-        _id = id as String;
+      final profile = _profiles[id];
+      if (id is String && (summaryModels.any((m) => m.id == id) ||
+          profile != null && hasConsent(profile))) {
+        _id = id;
         _saved = true;
       }
     } catch (_) {
       // Нет файла или он испорчен — рекомендованная модель.
     }
-    modelManager.summaryPackage = chosen.package;
+    modelManager.summaryPackage = external == null ? chosen.package : null;
     modelManager.addListener(_onModels);
   }
 
   final File settingsFile;
   String _id = gemmaE4b.id;
+  Map<String, ExternalProfile> _profiles = {};
+
+  Map<String, String> _approved = {};
+
+  List<ExternalProfile> get profiles => List.unmodifiable(_profiles.values);
+  ExternalProfile? get external => _profiles[_id];
+
+  String get name => external?.name ?? effective.name;
+  bool get ready => external != null || modelManager.isReady(effective.package);
+
+  bool hasConsent(ExternalProfile profile) => _approved[profile.id] == profile.endpoint;
+
+  bool selectExternal(ExternalProfile profile, {bool consent = false}) {
+    if (_profiles[profile.id]?.url != profile.url) return false;
+    if (!consent && !hasConsent(profile)) return false;
+    try {
+      _save(id: profile.id, approved: {..._approved, profile.id: profile.endpoint});
+    } on FileSystemException {
+      return false;
+    }
+    _activate(null, restart: true);
+    return true;
+  }
+
+  ExternalProfile saveProfile(ExternalProfile profile, {bool consent = false}) {
+    if (!profile.valid) throw ArgumentError('Проверьте название, URL и модель');
+    if (profile.id.isEmpty) {
+      final random = Random.secure();
+      final id = base64Url.encode(List.generate(15, (_) => random.nextInt(256)));
+      profile = profile.copyWith(id: id);
+    } else if (!_profiles.containsKey(profile.id)) {
+      throw StateError('Профиль удален');
+    }
+    final approved = {..._approved};
+    if (!hasConsent(profile)) {
+      if (profile.id == _id && !consent) throw StateError('Подтвердите новый адрес');
+      approved.remove(profile.id);
+      if (consent) approved[profile.id] = profile.endpoint;
+    }
+    _save(profiles: {..._profiles, profile.id: profile}, approved: approved);
+    notifyListeners();
+    return profile;
+  }
+
+  bool deleteProfile(ExternalProfile profile) {
+    if (profile.id == _id || !_profiles.containsKey(profile.id)) return false;
+    try {
+      _save(
+        profiles: {..._profiles}..remove(profile.id),
+        approved: {..._approved}..remove(profile.id),
+      );
+    } on FileSystemException {
+      return false;
+    }
+    notifyListeners();
+    return true;
+  }
 
   /// Пользователь выбирал модель сам — рекомендация её не меняет.
   bool _saved = false;
@@ -42,7 +113,10 @@ class SummaryModelChoice extends ChangeNotifier {
   /// Модель, которую выбрали скачать: когда скачается — станет выбранной.
   String? _wanted;
 
-  SummaryModel get chosen => summaryModels.firstWhere((m) => m.id == _id);
+  SummaryModel get chosen => summaryModels.firstWhere(
+    (m) => m.id == _id,
+    orElse: () => recommended ?? gemmaE4b,
+  );
 
   /// Модель, которой на самом деле пишутся заметки: выбранная, а пока она не скачана —
   /// любая другая скачанная; если скачанных нет — выбранная (заметки её дождутся).
@@ -57,15 +131,44 @@ class SummaryModelChoice extends ChangeNotifier {
   /// Рекомендация по памяти этого Mac: становится выбором, если пользователь не выбирал.
   void recommend(SummaryModel model) {
     recommended = model;
-    if (!_saved) _setChosen(model);
+    if (!_saved && !_unsaved) _setChosen(model);
     notifyListeners();
   }
 
-  void select(SummaryModel model) {
+  bool _unsaved = false;
+  bool get unsaved => _unsaved;
+
+  void select(SummaryModel model, {bool restart = false}) {
+    if (restart && !_unsaved && model.id == _id) return;
+    try {
+      _save(id: model.id);
+    } on FileSystemException {
+      // после выбора локальной модели новые встречи нельзя отправлять на прежний сервер
+      _id = model.id;
+      _unsaved = true;
+    }
+    _activate(model.package, restart: restart);
+  }
+
+  // встреча может еще расшифровываться, когда пользователь переключится на сервер
+  final _inUse = <ModelPackage>[];
+
+  Future<void> keepDownloadFor(SummaryModel? local, Future<void> Function() process) async {
+    if (local == null) return process();
+    _inUse.add(local.package);
+    try {
+      await process();
+    } finally {
+      _inUse.remove(local.package);
+    }
+  }
+
+  void _activate(ModelPackage? package, {required bool restart}) {
     _wanted = null;
-    _saved = true;
-    if (model.id != _id) _setChosen(model);
-    _save();
+    final resume = restart && modelManager.downloading && _inUse.every(modelManager.isReady);
+    if (resume) modelManager.pause();
+    modelManager.summaryPackage = package;
+    if (resume) modelManager.start();
     notifyListeners();
   }
 
@@ -120,40 +223,95 @@ class SummaryModelChoice extends ChangeNotifier {
     }
   }
 
-  void _save() {
-    try {
-      Map<String, Object?> settings = {};
-      if (settingsFile.existsSync()) {
-        settings = (jsonDecode(settingsFile.readAsStringSync()) as Map)
-            .cast<String, Object?>();
+  void _save({
+    String? id,
+    Map<String, ExternalProfile>? profiles,
+    Map<String, String>? approved,
+  }) {
+    Map<String, Object?> settings = {};
+    if (settingsFile.existsSync()) {
+      try {
+        final data = jsonDecode(settingsFile.readAsStringSync());
+        if (data is Map<String, Object?>) settings = data;
+      } on FormatException {
+        // поврежденный файл заменяем только при явном сохранении
       }
-      settings['summaryModel'] = _id;
-      settingsFile.writeAsStringSync(
-        const JsonEncoder.withIndent('  ').convert(settings),
-      );
-    } catch (_) {}
+    }
+    if (_saved || _unsaved || id != null) settings['summaryModel'] = id ?? _id;
+    settings['externalProfiles'] = [
+      for (final profile in (profiles ?? _profiles).values)
+        {
+          ...profile.toJson(),
+          'approvedUrl': ?(approved ?? _approved)[profile.id],
+        },
+    ];
+    settingsFile.writeAsStringSync(
+      const JsonEncoder.withIndent('  ').convert(settings),
+    );
+    if (profiles != null) _profiles = profiles;
+    if (approved != null) _approved = approved;
+    if (id != null) _id = id;
+    if (_unsaved || id != null) _saved = true;
+    _unsaved = false;
   }
 }
 
-/// Модель для заметок ещё докачивается — ждём её, сообщая процент; загрузка на паузе —
-/// возобновляем.
-Future<void> waitForSummaryModel(void Function(String stage) onStage) async {
-  final package = summaryModelChoice.effective.package;
-  if (selftestMode || modelManager.isReady(package)) return;
-  if (!modelManager.downloading) await modelManager.start();
+/// задача ждет только свою локальную модель, внешняя не запускает загрузку Gemma
+Future<void> waitForSummaryModel(
+  SummaryModel? local,
+  void Function(String stage) onStage, {
+  NotesStop? stop,
+}) async {
+  if (stop?.stopped ?? false) throw const NotesStopped();
+  if (local == null || selftestMode || modelManager.isReady(local.package)) return;
+  final package = local.package;
+  if (modelManager.summaryPackage == package) await modelManager.download(package);
+  final ready = Completer<void>();
   void update() {
-    final percent =
-        (modelManager.stateOf(package).received * 100 / package.size).floor();
-    onStage('Жду загрузку модели для заметок… $percent%');
+    if (ready.isCompleted) return;
+    final state = modelManager.stateOf(package);
+    if (stop?.stopped ?? false) {
+      ready.completeError(const NotesStopped());
+    } else if (state.status == PackageStatus.ready) {
+      ready.complete();
+    } else if (state.status == PackageStatus.failed ||
+        state.status == PackageStatus.missing || modelManager.error != null) {
+      ready.completeError(StateError(modelManager.error ?? state.error ??
+          'Модель ${local.name} недоступна. Выберите модель и пересоздайте заметки.'));
+    } else {
+      final percent = (state.received * 100 / package.size).floor();
+      onStage('Жду загрузку модели для заметок… $percent%');
+    }
   }
 
   modelManager.addListener(update);
-  update();
+  stop?.onStop = update;
   try {
-    await modelManager.waitFor(package);
+    update();
+    await ready.future;
   } finally {
+    stop?.onStop = null;
     modelManager.removeListener(update);
   }
+}
+
+class UnsavedModelWarning extends StatelessWidget {
+  const UnsavedModelWarning({super.key});
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(top: Gap.small),
+    child: Callout(
+      kind: CalloutKind.warning,
+      text: 'Не удалось сохранить выбор в settings.json. Сейчас выбрана локальная модель. '
+          'После перезапуска может снова включиться внешний сервер',
+      action: PushButton(
+        controlSize: ControlSize.regular,
+        onPressed: () => summaryModelChoice.select(summaryModelChoice.chosen),
+        child: const Text('Повторить сохранение'),
+      ),
+    ),
+  );
 }
 
 /// Лист «Модель для заметок»: список моделей, скачивание, выбор и удаление.
@@ -174,25 +332,29 @@ class SummaryModelsSheet extends StatelessWidget {
               Text('Модель для заметок', style: typography.title2),
               const SizedBox(height: Gap.tiny),
               Text(
-                'Все модели встроенные: скачиваются один раз и работают на этом Mac без интернета. '
-                'Модель меняется для следующих заметок.',
+                'Локальные модели работают на Mac. Внешнему серверу передается текст. '
+                'Выбор действует для следующих заметок, заголовков и чата. '
+                'Начатые задачи продолжатся с прежней моделью',
                 style: typography.body.copyWith(color: secondaryLabel(context)),
               ),
+              if (summaryModelChoice.unsaved) const UnsavedModelWarning(),
               if (modelManager.error case final error?) ...[
                 const SizedBox(height: Gap.small),
                 Callout(text: error, kind: CalloutKind.warning),
               ],
               const SizedBox(height: Gap.group),
               Expanded(
-                // Моделей три — строятся все сразу, в маленьком окне список прокручивается.
                 child: SingleChildScrollView(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
+                      const SectionHeader('Локальные модели'),
                       for (final (i, model) in summaryModels.indexed) ...[
                         if (i > 0) const SizedBox(height: Gap.small),
                         _ModelRow(model),
                       ],
+                      const SizedBox(height: Gap.group),
+                      const ExternalModels(),
                     ],
                   ),
                 ),
@@ -225,7 +387,7 @@ class _ModelRow extends StatelessWidget {
     final typography = theme.typography;
     final state = modelManager.stateOf(model.package);
     final ready = state.status == PackageStatus.ready;
-    final inUse = summaryModelChoice.effective.id == model.id;
+    final inUse = summaryModelChoice.external == null && summaryModelChoice.effective.id == model.id;
     final loading =
         state.status == PackageStatus.downloading ||
         state.status == PackageStatus.queued;

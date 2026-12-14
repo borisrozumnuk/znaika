@@ -29,7 +29,7 @@ class MeetingActions {
   /// Собеседник [from] получает имя [to] во всей встрече.
   final Future<void> Function(String from, String to) renameSpeaker;
 
-  /// Gemma заново пишет заметки; null — они пересоздаются прямо сейчас.
+  /// выбранная модель заново пишет заметки, null во время генерации
   final VoidCallback? regenerateNotes;
 
   /// Остановить пересоздание заметок: прежние остаются.
@@ -352,8 +352,8 @@ class _MeetingViewState extends State<MeetingView> {
                   else ...[
                     if (outdated) ...[
                       Callout(
-                        text: 'Собеседники получили имена после того, как были написаны заметки: '
-                            'имена подставлены без склонения. Gemma может написать заметки заново.',
+                        text: 'Новые имена подставлены без склонения. При пересоздании '
+                            'выбранная модель получит всю расшифровку',
                         action: PushButton(
                           controlSize: ControlSize.regular,
                           onPressed: actions.regenerateNotes,

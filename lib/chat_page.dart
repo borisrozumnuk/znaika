@@ -3,8 +3,10 @@ import 'package:flutter/material.dart' show SelectableText;
 import 'package:macos_ui/macos_ui.dart';
 
 import 'app_globals.dart';
+import 'llm_provider.dart';
 import 'log.dart';
 import 'meeting_chat.dart';
+import 'meeting_model.dart';
 import 'meeting_view.dart';
 import 'meetings.dart';
 import 'summarizer.dart';
@@ -29,9 +31,7 @@ class _Turn {
   bool done = false;
 }
 
-/// Чат по прошедшим встречам, как в Foresight: вопрос — ответ Gemma по заметкам
-/// и расшифровкам, под ответом встречи-источники (щелчок открывает встречу).
-/// Всё на этом Mac; переписка живёт, пока открыто приложение.
+/// чат по заметкам и расшифровкам со ссылками на встречи
 class ChatPage extends StatefulWidget {
   const ChatPage({super.key, required this.onOpenMeeting});
 
@@ -47,12 +47,15 @@ class _ChatPageState extends State<ChatPage> {
   final _inputFocus = FocusNode();
   ScrollController? _scroll;
   NotesStop? _stop;
+  var _chatModel = MeetingModel.current(summaryModelChoice);
+  bool _resetBeforeQuestion = false;
 
   bool get _answering => _stop != null;
 
   @override
   void initState() {
     super.initState();
+    summaryModelChoice.addListener(_onModelChanged);
     for (final demo in debugChatDemo ?? const <({String question, String answer, List<Meeting> sources})>[]) {
       _turns.add(_Turn(demo.question)
         ..answer = demo.answer
@@ -60,6 +63,18 @@ class _ChatPageState extends State<ChatPage> {
         ..status = null
         ..done = true);
     }
+  }
+
+  void _onModelChanged() {
+    final model = MeetingModel.current(summaryModelChoice);
+    if (_chatModel.sameChatProvider(model)) return;
+    _chatModel = model;
+    // текущий вопрос завершает прежняя модель. ее ответ можно дочитать
+    // до следующего вопроса, но в новый запрос он не попадет
+    setState(() {
+      _resetBeforeQuestion = _answering;
+      if (!_answering) _turns.clear();
+    });
   }
 
   static const _suggestions = [
@@ -70,6 +85,7 @@ class _ChatPageState extends State<ChatPage> {
 
   @override
   void dispose() {
+    summaryModelChoice.removeListener(_onModelChanged);
     _stop?.stop();
     _input.dispose();
     _inputFocus.dispose();
@@ -79,6 +95,11 @@ class _ChatPageState extends State<ChatPage> {
   Future<void> _ask(String text) async {
     final question = text.trim();
     if (question.isEmpty || _answering) return;
+    final model = MeetingModel.current(summaryModelChoice);
+    if (_resetBeforeQuestion) {
+      _turns.clear();
+      _resetBeforeQuestion = false;
+    }
     final history = [
       for (final t in _turns)
         if (t.done && t.error == null) ChatTurn(t.question, t.answer, t.sources),
@@ -92,32 +113,37 @@ class _ChatPageState extends State<ChatPage> {
     });
     _scrollToEnd(force: true);
     try {
-      if (!selftestMode && !modelManager.isReady(summaryModelChoice.effective.package)) {
+      if (!selftestMode && !summaryModelChoice.ready) {
         throw StateError('Модель для заметок ещё скачивается — спросите, когда загрузка закончится.');
       }
       final meetings = await meetingStore.list();
+      if (stop.stopped) throw const NotesStopped();
       if (meetings.isEmpty) throw StateError('Записанных встреч пока нет — спрашивать не о чем.');
       final sources = await findChatSources(
         meetingStore,
         question,
         previous: history.isEmpty ? const [] : [for (final s in history.last.sources) s.meeting],
       );
+      if (stop.stopped) throw const NotesStopped();
       setState(() {
         turn.sources = sources;
-        turn.status = summarizer.busy
+        turn.status = model.local != null && summarizer.busy
             ? 'Gemma пишет заметки — отвечу, как только допишет текущую часть…'
             : 'Читаю ${_meetingsWord(sources.length)}…';
       });
       final prompt = chatPrompt(question, sources, history, DateTime.now());
-      final answer = await summarizer.answer(
+      final provider = model.provider(
+        onStart: () {
+          if (!stop.stopped) setState(() => turn.status = 'Читаю ${_meetingsWord(sources.length)}…');
+        },
+      );
+      final answer = await provider.complete(
         prompt,
         system: chatSystem,
+        task: LlmTask.chat,
         stop: stop,
-        onStart: () {
-          if (mounted) setState(() => turn.status = 'Читаю ${_meetingsWord(sources.length)}…');
-        },
         onText: (text) {
-          if (!mounted) return;
+          if (stop.stopped) return;
           setState(() {
             turn.status = null;
             turn.answer = text;
@@ -125,6 +151,7 @@ class _ChatPageState extends State<ChatPage> {
           _scrollToEnd();
         },
       );
+      if (stop.stopped) throw const NotesStopped();
       turn.answer = answer.trim();
     } on NotesStopped {
       if (turn.answer.isEmpty) turn.error = 'Остановлено.';
@@ -250,8 +277,11 @@ class _EmptyChat extends StatelessWidget {
               Text('Спросите о прошедших встречах', style: typography.title2, textAlign: TextAlign.center),
               const SizedBox(height: Gap.line),
               Text(
-                'Gemma ответит по заметкам и расшифровкам и покажет, на каких встречах это было. '
-                'Всё работает на этом Mac.',
+                summaryModelChoice.external == null
+                    ? 'Gemma ответит по заметкам и расшифровкам и покажет, на каких встречах это было. '
+                      'Все работает на этом Mac.'
+                    : 'Вопрос, история чата и материалы найденных встреч отправляются '
+                      'на сервер модели "${summaryModelChoice.name}". Аудио остается на Mac.',
                 textAlign: TextAlign.center,
                 style: typography.body.copyWith(color: secondaryLabel(context)),
               ),
@@ -399,7 +429,7 @@ class _SourceRowState extends State<_SourceRow> {
   }
 }
 
-/// Поле вопроса внизу: Return — отправить; пока Gemma отвечает — «Остановить».
+/// поле вопроса внизу с отправкой по Return и остановкой ответа
 class _Composer extends StatelessWidget {
   const _Composer({
     required this.controller,

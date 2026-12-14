@@ -11,6 +11,7 @@ import 'app_globals.dart';
 import 'echo_filter.dart';
 import 'live_transcriber.dart';
 import 'log.dart';
+import 'meeting_model.dart';
 import 'meeting_view.dart';
 import 'meetings.dart';
 import 'summarizer.dart';
@@ -31,7 +32,17 @@ class RecorderController {
 /// Записанная встреча, которую осталось обработать: дорасшифровать, написать заметки
 /// и заголовок. Обрабатывается в фоне — экран записи сразу готов к следующей встрече.
 class RecordedMeeting {
-  const RecordedMeeting({required this.dir, required this.transcribe, required this.summarize});
+  const RecordedMeeting({
+    required this.dir,
+    required this.transcribe,
+    required this.summarize,
+    required this.model,
+    this.readSavedSummary,
+  });
+
+  /// null при возобновлении, если прежний профиль недоступен
+  final MeetingModel? model;
+  final Future<String?> Function()? readSavedSummary;
 
   final Directory dir;
 
@@ -152,7 +163,7 @@ class _RecorderPageState extends State<RecorderPage> {
         await _transcribe(summarizeDir);
         _printSelftestTranscript();
         final watch = Stopwatch()..start();
-        await _summarize(summarizeDir);
+        await _summarize(summarizeDir, MeetingModel.current(summaryModelChoice));
         stdout.writeln('SELFTEST summary in ${watch.elapsedMilliseconds} ms');
         stdout.writeln(_summary ?? '');
         if (_error != null) stdout.writeln('SELFTEST error: $_error');
@@ -178,6 +189,7 @@ class _RecorderPageState extends State<RecorderPage> {
     final resummarizeDir = Platform.environment['ZNAIKA_RESUMMARIZE'];
     if (resummarizeDir != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
+        final provider = MeetingModel.current(summaryModelChoice).provider();
         final lines = (await File('$resummarizeDir/transcript.md').readAsLines()).where((l) => l.startsWith('[')).toList();
         // ZNAIKA_STOP_AFTER=N — через N с нажать «Остановить», затем сделать заметки заново:
         // проверка, что остановка прерывает модель и она остаётся рабочей.
@@ -187,14 +199,15 @@ class _RecorderPageState extends State<RecorderPage> {
           final stopWatch = Stopwatch()..start();
           Future<void>.delayed(Duration(seconds: stopAfter), stop.stop);
           try {
-            await summarizer.summarize(lines, outFile: File('$resummarizeDir/summary.md'), stop: stop);
+            await writeMeetingNotes(provider, lines, outFile: File('$resummarizeDir/summary.md'), stop: stop);
             stdout.writeln('SELFTEST stop: заметки успели до остановки');
           } on NotesStopped {
             stdout.writeln('SELFTEST stop: остановлено через ${stopWatch.elapsedMilliseconds} ms');
           }
         }
         final watch = Stopwatch()..start();
-        final summary = await summarizer.summarize(
+        final summary = await writeMeetingNotes(
+          provider,
           lines,
           outFile: File('$resummarizeDir/summary.md'),
           onProgress: (stage) => stdout.writeln('SELFTEST ${watch.elapsedMilliseconds ~/ 1000}s $stage'),
@@ -261,6 +274,7 @@ class _RecorderPageState extends State<RecorderPage> {
   }
 
   Future<void> _import(String wavPath) async {
+    final model = MeetingModel.current(summaryModelChoice);
     final startedAt = DateTime.tryParse(Platform.environment['ZNAIKA_IMPORT_AT'] ?? '') ?? DateTime.now();
     final dir = await widget.store.create(startedAt);
     await File(wavPath).copy('${dir.path}/system.wav');
@@ -273,12 +287,15 @@ class _RecorderPageState extends State<RecorderPage> {
         'собеседников in ${watch.elapsedMilliseconds} ms');
     if (_error != null) stdout.writeln('SELFTEST error: $_error');
     watch = Stopwatch()..start();
-    await _summarize(dir.path);
+    await _summarize(dir.path, model);
     stdout.writeln('SELFTEST summary in ${watch.elapsedMilliseconds} ms');
     watch = Stopwatch()..start();
     var title = '';
     final summary = _summary;
-    if (summary != null && summary.isNotEmpty) title = await summarizer.makeTitle(summary);
+    if (summary != null && summary.isNotEmpty) {
+      title = await createMeetingTitle(model.provider(), summary,
+          onError: (error) => stdout.writeln('SELFTEST title error: $error'));
+    }
     stdout.writeln('SELFTEST title «$title» in ${watch.elapsedMilliseconds} ms');
     await widget.store.finish(dir, title: title, durationSeconds: t?.audioSeconds);
     if (_error == null && t != null) await widget.store.archiveAudio(dir);
@@ -519,7 +536,7 @@ class _RecorderPageState extends State<RecorderPage> {
     }
   }
 
-  Future<void> _summarize(String recordingDir) async {
+  Future<void> _summarize(String recordingDir, MeetingModel model) async {
     final transcript = _transcript;
     if (transcript == null || transcript.utterances.isEmpty) return;
     setState(() {
@@ -527,13 +544,15 @@ class _RecorderPageState extends State<RecorderPage> {
       _summary = null;
     });
     try {
-      await waitForSummaryModel((stage) => setState(() => _summaryStage = stage));
-      await summarizer.summarize(
+      await waitForSummaryModel(model.local, (stage) => setState(() => _summaryStage = stage));
+      final summary = await writeMeetingNotes(
+        model.provider(),
         transcript.utterances.map((u) => u.line).toList(),
         outFile: File('$recordingDir/summary.md'),
         onProgress: (stage) => setState(() => _summaryStage = stage),
         onText: (text) => setState(() => _summary = text),
       );
+      setState(() => _summary = summary);
     } catch (e) {
       setState(() => _error = 'Выжимка: $e');
     } finally {
@@ -544,6 +563,11 @@ class _RecorderPageState extends State<RecorderPage> {
   /// Останавливает запись и отдаёт встречу на обработку: она сразу появляется в списке,
   /// расшифровка, заметки и заголовок дописываются в фоне.
   Future<void> _stopAndFinish({bool summarize = true}) async {
+    final model = MeetingModel.current(summaryModelChoice);
+    await summaryModelChoice.keepDownloadFor(model.local, () => _finishWithModel(model, summarize));
+  }
+
+  Future<void> _finishWithModel(MeetingModel model, bool summarize) async {
     await _stop();
     final dir = _recordingDir;
     final live = _live;
@@ -559,7 +583,7 @@ class _RecorderPageState extends State<RecorderPage> {
     // Заголовок появится, когда будут заметки.
     await widget.store.finish(Directory(dir), title: 'Новая встреча', durationSeconds: duration > 0 ? duration : null);
     // Закроют приложение посреди обработки — при следующем запуске она продолжится.
-    await widget.store.setProcessing(Directory(dir), true);
+    if (summarize) await widget.store.setProcessing(Directory(dir), true, binding: model.binding);
 
     Future<List<String>> transcribe() async {
       Transcript? transcript;
@@ -588,7 +612,12 @@ class _RecorderPageState extends State<RecorderPage> {
       _transcript = null;
       _summary = null;
     });
-    await widget.onRecorded(RecordedMeeting(dir: Directory(dir), transcribe: transcribe, summarize: summarize));
+    await widget.onRecorded(RecordedMeeting(
+      dir: Directory(dir),
+      transcribe: transcribe,
+      summarize: summarize,
+      model: model,
+    ));
   }
 
   /// Реплика с именем, если его дали голосу во время записи.
@@ -701,8 +730,10 @@ class _RecorderPageState extends State<RecorderPage> {
       (true, _, _) when _paused => ('Пауза', 'Звук не записывается'),
       (true, _, _) => ('Идёт запись', micDevice != null ? 'Микрофон: $micDevice' : 'Системный звук и микрофон'),
       (false, true, _) => ('Подготовка…', 'Запускаю запись'),
-      (false, false, true) => ('Обработка встречи', 'Расшифровка и заметки — прямо на этом Mac'),
-      _ => ('Начать запись', 'Звук собеседников и ваш микрофон. Всё остаётся на этом Mac.'),
+      (false, false, true) => ('Обработка встречи', 'Распознавание речи на этом Mac'),
+      _ when summaryModelChoice.external != null =>
+        ('Начать запись', 'Звук остается на Mac. После остановки текст получит внешняя модель.'),
+      _ => ('Начать запись', 'Звук собеседников и ваш микрофон. Все остается на этом Mac.'),
     };
 
     return [
