@@ -315,21 +315,19 @@ class UnsavedModelWarning extends StatelessWidget {
 }
 
 /// Лист «Модель для заметок»: список моделей, скачивание, выбор и удаление.
-class SummaryModelsSheet extends StatelessWidget {
-  const SummaryModelsSheet({super.key});
+/// Вкладка «Модели» в настройках: локальные модели для заметок и внешние профили.
+class SummaryModelsPanel extends StatelessWidget {
+  const SummaryModelsPanel({super.key});
 
   @override
   Widget build(BuildContext context) {
     final typography = MacosTheme.of(context).typography;
-    return MacosSheet(
-      child: Padding(
-        padding: const EdgeInsets.all(Gap.group),
-        child: ListenableBuilder(
+    return ListenableBuilder(
           listenable: Listenable.merge([modelManager, summaryModelChoice]),
           builder: (context, _) => Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text('Модель для заметок', style: typography.title2),
+              Text('Модель для заметок', style: typography.title3),
               const SizedBox(height: Gap.tiny),
               Text(
                 'Локальные модели работают на Mac. Внешнему серверу передается текст. '
@@ -359,19 +357,8 @@ class SummaryModelsSheet extends StatelessWidget {
                   ),
                 ),
               ),
-              const SizedBox(height: Gap.group),
-              Align(
-                alignment: Alignment.centerRight,
-                child: PushButton(
-                  controlSize: ControlSize.large,
-                  onPressed: () => Navigator.of(context).pop(),
-                  child: const Text('Готово'),
-                ),
-              ),
             ],
           ),
-        ),
-      ),
     );
   }
 }

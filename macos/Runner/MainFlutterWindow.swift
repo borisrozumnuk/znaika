@@ -82,7 +82,9 @@ class MainFlutterWindow: NSWindow {
   /// - `trash(path)` — переместить в Корзину (встречу можно вернуть, как в Finder);
   /// - `saveCopy(name, source)` — то же для копии готового файла (звук встречи);
   /// - `saveText(name, text)` — стандартная панель «Сохранить» листом на окне;
-  ///   возвращает путь сохранённого файла или nil, если пользователь отменил.
+  ///   возвращает путь сохранённого файла или nil, если пользователь отменил;
+  /// - `chooseFolder(current)` — панель «Открыть» для выбора папки (можно создать новую);
+  ///   возвращает путь или nil, если отменили.
   private func registerFilesChannel(messenger: FlutterBinaryMessenger) {
     let channel = FlutterMethodChannel(name: "znaika/files", binaryMessenger: messenger)
     channel.setMethodCallHandler { [weak self] call, result in
@@ -121,6 +123,20 @@ class MainFlutterWindow: NSWindow {
           } catch {
             result(FlutterError(code: "save", message: error.localizedDescription, details: nil))
           }
+        }
+      case "chooseFolder":
+        guard let self else { return result(nil) }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Выбрать"
+        if let current = args["current"] as? String {
+          panel.directoryURL = URL(fileURLWithPath: current, isDirectory: true)
+        }
+        panel.beginSheetModal(for: self) { response in
+          result(response == .OK ? panel.url?.path : nil)
         }
       case "saveCopy":
         guard let self, let name = args["name"] as? String, let source = args["source"] as? String else {

@@ -18,6 +18,7 @@ import 'package:znaika/meetings.dart';
 import 'package:znaika/model_manager.dart';
 import 'package:znaika/model_manifest.dart';
 import 'package:znaika/recorder_page.dart';
+import 'package:znaika/settings_sheet.dart';
 import 'package:znaika/setup_page.dart';
 import 'package:znaika/transcriber.dart';
 import 'package:znaika/ui.dart';
@@ -502,6 +503,114 @@ void main() {
         .firstWhere((item) => item.label == 'Скопировать расшифровку');
     final shortcut = item.shortcut! as SingleActivator;
     expect((shortcut.trigger, shortcut.meta, shortcut.alt, shortcut.shift), (LogicalKeyboardKey.keyC, true, true, false));
+    expect(tester.takeException(), isNull);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  macTest('настройки: папка автоэкспорта — выбор, «Выгрузить все встречи», «Выключить»', (tester) async {
+    final chosen = '${root.path}/Экспорт';
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(const MethodChannel('znaika/files'), (call) async {
+      return call.method == 'chooseFolder' ? chosen : null;
+    });
+    addTearDown(() => autoExport.setFolder(null));
+    var exported = 0;
+    await pump(
+      tester,
+      MacosWindow(child: SettingsSheet(exportAll: () async => ++exported, tab: SettingsTab.export)),
+      mode: ThemeMode.light,
+      size: const Size(760, 520),
+    );
+    expect(find.text('Экспорт в Markdown'), findsOneWidget);
+    expect(find.textContaining('автоэкспорт выключен'), findsOneWidget);
+    expect(find.text('Выгрузить все встречи'), findsNothing);
+
+    await tester.tap(find.widgetWithText(PushButton, 'Выбрать папку…'));
+    await tester.pumpAndSettle();
+    expect(autoExport.folder?.path, chosen);
+    expect(find.textContaining('Экспорт'), findsWidgets);
+    expect(find.widgetWithText(PushButton, 'Изменить папку…'), findsOneWidget);
+
+    // Шаблон имени файла: сохраняется по мере ввода, пример под полем, «Вернуть стандартное».
+    addTearDown(() => autoExport.setTemplate(''));
+    await tester.enterText(find.byType(MacosTextField), '{год}/{название}');
+    await tester.pump();
+    expect(autoExport.template, '{год}/{название}');
+    expect(find.textContaining('Например: ${DateTime.now().year}/Планёрка.md'), findsOneWidget);
+    await tester.ensureVisible(find.widgetWithText(PushButton, 'Вернуть стандартное'));
+    await tester.tap(find.widgetWithText(PushButton, 'Вернуть стандартное'));
+    await tester.pump();
+    expect(autoExport.template, '{дата} {название}');
+    expect(find.widgetWithText(PushButton, 'Вернуть стандартное'), findsNothing);
+
+    await tester.ensureVisible(find.widgetWithText(PushButton, 'Выгрузить все встречи'));
+    await tester.tap(find.widgetWithText(PushButton, 'Выгрузить все встречи'));
+    await tester.pumpAndSettle();
+    expect(exported, 1);
+    expect(find.text('Выгружено встреч: 1'), findsOneWidget);
+
+    await tester.ensureVisible(find.widgetWithText(PushButton, 'Выключить'));
+    await tester.tap(find.widgetWithText(PushButton, 'Выключить'));
+    await tester.pumpAndSettle();
+    expect(autoExport.folder, isNull);
+    expect(find.textContaining('автоэкспорт выключен'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  macTest('меню приложения: «Настройки…» — ⌘,', (tester) async {
+    await pump(tester, const HomePage(), mode: ThemeMode.light, size: const Size(1280, 800));
+    await settle(tester, until: find.text('Встреча с подсказкой'));
+    final item = tester
+        .widget<PlatformMenuBar>(find.byType(PlatformMenuBar))
+        .menus
+        .whereType<PlatformMenu>()
+        .expand((menu) => menu.menus)
+        .whereType<PlatformMenuItemGroup>()
+        .expand((group) => group.members)
+        .whereType<PlatformMenuItem>()
+        .firstWhere((item) => item.label == 'Настройки…');
+    final shortcut = item.shortcut! as SingleActivator;
+    expect((shortcut.trigger, shortcut.meta), (LogicalKeyboardKey.comma, true));
+    // Автоэкспорт включён: «Выгрузить все встречи» кладёт Markdown каждой встречи, с эмодзи.
+    final folder = Directory('${root.path}/Экспорт-все');
+    autoExport.setFolder(folder);
+    addTearDown(() => autoExport.setFolder(null));
+    item.onSelected!();
+    await tester.pumpAndSettle();
+    expect(find.text('Настройки'), findsOneWidget);
+    await tester.tap(find.text('Экспорт'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(PushButton, 'Выгрузить все встречи'));
+    // Пока идёт выгрузка, крутится индикатор — ждём итог, давая файлам записаться по-настоящему
+    // (каждому шагу ввода-вывода в тесте нужен свой цикл, встреч несколько).
+    for (var i = 0; i < 200 && find.textContaining('Выгружено встреч').evaluate().isEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(find.textContaining('Выгружено встреч'), findsOneWidget);
+    final files = folder.listSync().whereType<File>().where((f) => f.path.endsWith('.md')).toList();
+    expect(files.length, greaterThanOrEqualTo(2));
+    final hint = files.firstWhere((f) => f.path.contains('Встреча с подсказкой'));
+    expect(hint.readAsStringSync(), contains('🐻: Слушай, Кость'));
+    await tester.tap(find.widgetWithText(PushButton, 'Готово'));
+    await tester.pumpAndSettle();
+    expect(find.text('Настройки'), findsNothing);
+
+    // ⌘, открывает последнюю вкладку — «Экспорт»; щелчок по модели у кнопок окна — «Модели».
+    item.onSelected!();
+    await tester.pumpAndSettle();
+    expect(find.text('Экспорт в Markdown'), findsOneWidget);
+    await tester.tap(find.widgetWithText(PushButton, 'Готово'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Gemma 4 E4B'));
+    await tester.pumpAndSettle();
+    expect(find.text('Настройки'), findsOneWidget);
+    expect(find.text('Модель для заметок'), findsOneWidget);
+    expect(find.text('Экспорт в Markdown'), findsNothing);
+    await tester.tap(find.widgetWithText(PushButton, 'Готово'));
+    await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpWidget(const SizedBox());

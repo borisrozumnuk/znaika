@@ -34,6 +34,17 @@ class Meeting {
     return text.replaceFirst(RegExp(r'^# Заметки по встрече\s*'), '').trim();
   }
 
+  /// Путь файла, под которым встреча в последний раз выгружена в папку автоэкспорта.
+  Future<String?> exportedFile() async {
+    final file = File('${dir.path}/meeting.json');
+    if (!await file.exists()) return null;
+    try {
+      return (jsonDecode(await file.readAsString()) as Map)['exportedFile'] as String?;
+    } on FormatException {
+      return null;
+    }
+  }
+
   /// Заметки написаны до того, как собеседники получили имена: их стоит пересоздать.
   Future<bool> notesOutdated() async {
     final file = File('${dir.path}/meeting.json');
@@ -137,6 +148,9 @@ class MeetingStore {
   }
 
   /// пользователь может закрыть окно сразу после нажатия "Остановить"
+  /// Встреча выгружена в папку автоэкспорта файлом [path].
+  void setExportedFile(Directory dir, String path) => _updateMetaSync(dir, {'exportedFile': path});
+
   void clearProcessingSync(Directory dir) =>
       _updateMetaSync(dir, {'processing': null, 'processingModel': null});
 

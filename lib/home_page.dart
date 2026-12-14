@@ -18,9 +18,9 @@ import 'model_manager.dart';
 import 'model_manifest.dart';
 import 'platform_files.dart';
 import 'recorder_page.dart';
+import 'settings_sheet.dart';
 import 'speaker_emoji.dart';
 import 'summarizer.dart';
-import 'summary_models.dart';
 import 'transcriber.dart';
 import 'ui.dart';
 
@@ -169,6 +169,32 @@ class _HomePageState extends State<HomePage> {
   Future<void> _rename(Meeting meeting, String title) async {
     await _store.rename(meeting, title);
     await _reload();
+    await _autoExport(meeting.dir);
+  }
+
+  /// «Настройки…»: [tab] — на этой вкладке, null — на последней открытой.
+  void _openSettings([SettingsTab? tab]) => showMacosSheet<void>(
+        context: context,
+        barrierDismissible: true,
+        builder: (_) => SettingsSheet(exportAll: _exportAll, tab: tab),
+      );
+
+  /// «Выгрузить все встречи» в папку автоэкспорта; сколько выгружено.
+  Future<int> _exportAll() async {
+    var count = 0;
+    for (final meeting in [..._meetings]) {
+      if (await autoExport.export(meeting, await _markdown(meeting), _store) != null) count++;
+    }
+    return count;
+  }
+
+  /// Встреча изменилась (обработана, переименована, новые заметки или имена) — обновить её
+  /// файл в папке автоэкспорта, если он включён. Берётся свежая встреча из списка.
+  Future<void> _autoExport(Directory dir) async {
+    if (autoExport.folder == null) return;
+    final meeting = _meetings.where((m) => m.dir.path == dir.path).firstOrNull;
+    if (meeting == null) return;
+    await autoExport.export(meeting, await _markdown(meeting), _store);
   }
 
   Future<void> _renameSpeaker(Meeting meeting, String from, String to) async {
@@ -180,6 +206,7 @@ class _HomePageState extends State<HomePage> {
       }
     }
     await _reload();
+    await _autoExport(meeting.dir);
   }
 
   /// модель заново пишет заметки по расшифровке - например, после того как собеседники
@@ -224,6 +251,7 @@ class _HomePageState extends State<HomePage> {
       if (mounted) setState(() => _notesJobs.remove(key));
     }
     await _reload();
+    await _autoExport(meeting.dir);
   }
 
   /// Только что записанная встреча: открывается сразу, а расшифровка, заметки и
@@ -289,6 +317,7 @@ class _HomePageState extends State<HomePage> {
     }
     if (mounted) setState(() => _notesJobs.remove(key));
     await _reload();
+    await _autoExport(recorded.dir);
   }
 
   /// Обработку прервало закрытие приложения — продолжаем с того, что успело сохраниться:
@@ -494,6 +523,15 @@ class _HomePageState extends State<HomePage> {
                 onSelected: () =>
                     const MethodChannel('znaika/system')
                         .invokeMethod<void>('showAbout'),
+              ),
+            ],
+          ),
+          PlatformMenuItemGroup(
+            members: [
+              PlatformMenuItem(
+                label: 'Настройки…',
+                shortcut: const SingleActivator(LogicalKeyboardKey.comma, meta: true),
+                onSelected: _openSettings,
               ),
             ],
           ),
@@ -749,7 +787,7 @@ class _HomePageState extends State<HomePage> {
       children: [
         _windowContent(context),
         // Модель заметок — в заголовке окна, справа от кнопок «закрыть/свернуть/развернуть».
-        const _SummaryModelLabel(),
+        _SummaryModelLabel(onTap: () => _openSettings(SettingsTab.models)),
       ],
     );
   }
@@ -892,7 +930,10 @@ class _HomePageState extends State<HomePage> {
 /// название модели и значок локального или внешнего режима рядом с кнопками окна
 /// Положение кнопок окна спрашиваем у macOS: оно зависит от стиля заголовка окна.
 class _SummaryModelLabel extends StatefulWidget {
-  const _SummaryModelLabel();
+  const _SummaryModelLabel({required this.onTap});
+
+  /// Щелчок по названию — настройки на вкладке «Модели».
+  final VoidCallback onTap;
 
   @override
   State<_SummaryModelLabel> createState() => _SummaryModelLabelState();
@@ -956,11 +997,8 @@ class _SummaryModelLabelState extends State<_SummaryModelLabel> {
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
         child: GestureDetector(
-          onTap: () => showMacosSheet<void>(
-            context: context,
-            barrierDismissible: true,
-            builder: (_) => const SummaryModelsSheet(),
-          ),
+          // Выбор модели — вкладка «Модели» в настройках.
+          onTap: widget.onTap,
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [

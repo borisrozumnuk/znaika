@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'auto_export.dart';
 import 'meetings.dart';
 import 'model_manager.dart';
 import 'summarizer.dart';
@@ -31,6 +32,9 @@ final summarizer = Summarizer(
 
 /// Какой моделью писать заметки (выбор — щелчком по её названию у кнопок окна).
 final summaryModelChoice = SummaryModelChoice(File('${appSupportDir.path}/settings.json'));
+
+/// Автоэкспорт Markdown встреч в выбранную папку (Настройки…).
+final autoExport = AutoExport(File('${appSupportDir.path}/settings.json'));
 
 /// Модели (GigaAM, Silero VAD, Gemma); скачиваются при первом запуске (ModelManager).
 String get modelsDir => '${appSupportDir.path}/models';

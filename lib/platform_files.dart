@@ -14,6 +14,10 @@ abstract final class PlatformFiles {
   static Future<String?> saveText({required String suggestedName, required String text}) =>
       _channel.invokeMethod<String>('saveText', {'name': suggestedName, 'text': text});
 
+  /// Панель выбора папки (листом на окне); путь или null, если отменили.
+  static Future<String?> chooseFolder({String? current}) =>
+      _channel.invokeMethod<String>('chooseFolder', {'current': ?current});
+
   /// Панель «Сохранить» для копии готового файла [source] (например, звука встречи);
   /// путь копии или null, если отменили.
   static Future<String?> saveCopy({required String suggestedName, required File source}) =>
