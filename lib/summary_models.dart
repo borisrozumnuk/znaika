@@ -323,42 +323,33 @@ class SummaryModelsPanel extends StatelessWidget {
   Widget build(BuildContext context) {
     final typography = MacosTheme.of(context).typography;
     return ListenableBuilder(
-          listenable: Listenable.merge([modelManager, summaryModelChoice]),
-          builder: (context, _) => Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text('Модель для заметок', style: typography.title3),
-              const SizedBox(height: Gap.tiny),
-              Text(
-                'Локальные модели работают на Mac. Внешнему серверу передается текст. '
-                'Выбор действует для следующих заметок, заголовков и чата. '
-                'Начатые задачи продолжатся с прежней моделью',
-                style: typography.body.copyWith(color: secondaryLabel(context)),
-              ),
-              if (summaryModelChoice.unsaved) const UnsavedModelWarning(),
-              if (modelManager.error case final error?) ...[
-                const SizedBox(height: Gap.small),
-                Callout(text: error, kind: CalloutKind.warning),
-              ],
-              const SizedBox(height: Gap.group),
-              Expanded(
-                child: SingleChildScrollView(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      const SectionHeader('Локальные модели'),
-                      for (final (i, model) in summaryModels.indexed) ...[
-                        if (i > 0) const SizedBox(height: Gap.small),
-                        _ModelRow(model),
-                      ],
-                      const SizedBox(height: Gap.group),
-                      const ExternalModels(),
-                    ],
-                  ),
-                ),
-              ),
-            ],
+      listenable: Listenable.merge([modelManager, summaryModelChoice]),
+      builder: (context, _) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('Модель для заметок', style: typography.title3),
+          const SizedBox(height: Gap.tiny),
+          Text(
+            'Локальные модели работают на Mac. Внешнему серверу передается текст. '
+            'Выбор действует для следующих заметок, заголовков и чата. '
+            'Начатые задачи продолжатся с прежней моделью',
+            style: typography.body.copyWith(color: secondaryLabel(context)),
           ),
+          if (summaryModelChoice.unsaved) const UnsavedModelWarning(),
+          if (modelManager.error case final error?) ...[
+            const SizedBox(height: Gap.small),
+            Callout(text: error, kind: CalloutKind.warning),
+          ],
+          const SizedBox(height: Gap.group),
+          const SectionHeader('Локальные модели'),
+          for (final (i, model) in summaryModels.indexed) ...[
+            if (i > 0) const SizedBox(height: Gap.small),
+            _ModelRow(model),
+          ],
+          const SizedBox(height: Gap.group),
+          const ExternalModels(),
+        ],
+      ),
     );
   }
 }

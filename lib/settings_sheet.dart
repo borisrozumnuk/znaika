@@ -36,10 +36,13 @@ class _SettingsSheetState extends State<SettingsSheet> {
   String? _status;
   bool _exporting = false;
   late final _template = TextEditingController(text: autoExport.template);
-  late final MacosTabController _tabs = MacosTabController(
-    length: SettingsTab.values.length,
-    initialIndex: (widget.tab ?? SettingsSheet._lastTab).index,
-  )..addListener(() => SettingsSheet._lastTab = SettingsTab.values[_tabs.index]);
+  late final MacosTabController _tabs =
+      MacosTabController(
+        length: SettingsTab.values.length,
+        initialIndex: (widget.tab ?? SettingsSheet._lastTab).index,
+      )..addListener(
+        () => SettingsSheet._lastTab = SettingsTab.values[_tabs.index],
+      );
 
   @override
   void initState() {
@@ -75,7 +78,9 @@ class _SettingsSheetState extends State<SettingsSheet> {
   }
 
   Future<void> _chooseFolder() async {
-    final path = await PlatformFiles.chooseFolder(current: autoExport.folder?.path);
+    final path = await PlatformFiles.chooseFolder(
+      current: autoExport.folder?.path,
+    );
     if (path == null || !mounted) return;
     try {
       autoExport.setFolder(Directory(path));
@@ -101,7 +106,9 @@ class _SettingsSheetState extends State<SettingsSheet> {
   @override
   Widget build(BuildContext context) {
     final typography = MacosTheme.of(context).typography;
+    // Лист крупнее, чем по умолчанию в macos_ui (140/48), — чтобы вкладки помещались без прокрутки.
     return MacosSheet(
+      insetPadding: const EdgeInsets.symmetric(horizontal: 72, vertical: 24),
       child: Padding(
         padding: const EdgeInsets.all(Gap.group),
         child: Column(
@@ -116,14 +123,16 @@ class _SettingsSheetState extends State<SettingsSheet> {
                 child: MacosTabView(
                   controller: _tabs,
                   padding: EdgeInsets.zero,
-                  tabs: const [MacosTab(label: 'Модели'), MacosTab(label: 'Экспорт')],
+                  tabs: const [
+                    MacosTab(label: 'Модели'),
+                    MacosTab(label: 'Экспорт'),
+                  ],
                   children: [
-                    // Сверху отступ больше: на рамку вкладки заходят переключатели вкладок.
-                    for (final tab in [const SummaryModelsPanel(), _exportTab(context)])
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(Gap.group, Gap.group + Gap.small, Gap.group, Gap.group),
-                        child: tab,
-                      ),
+                    for (final tab in [
+                      const SummaryModelsPanel(),
+                      _exportTab(context),
+                    ])
+                      _TabPage(child: tab),
                   ],
                 ),
               ),
@@ -154,114 +163,142 @@ class _SettingsSheetState extends State<SettingsSheet> {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Expanded(
-              child: SingleChildScrollView(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                const SectionHeader('Экспорт в Markdown'),
-                Text(
-                  'После обработки каждой встречи её заметки и расшифровка сохраняются в выбранную папку '
-                  'файлом .md — например, в хранилище Obsidian или в iCloud Drive. Файл обновляется, когда '
-                  'встречу переименовывают, называют собеседников или пересоздают заметки; удаление встречи '
-                  'его не трогает. Сами встречи по-прежнему хранятся в Знайке.',
-                  style: secondary,
+            const SectionHeader('Экспорт в Markdown'),
+            Text(
+              'После обработки каждой встречи её заметки и расшифровка сохраняются в выбранную папку '
+              'файлом .md — например, в хранилище Obsidian или в iCloud Drive. Файл обновляется, когда '
+              'встречу переименовывают, называют собеседников или пересоздают заметки; удаление встречи '
+              'его не трогает. Сами встречи по-прежнему хранятся в Знайке.',
+              style: secondary,
+            ),
+            const SizedBox(height: Gap.small),
+            Row(
+              children: [
+                Text('Папка:', style: secondary),
+                const SizedBox(width: Gap.related),
+                Expanded(
+                  child: Text(
+                    folder == null
+                        ? 'не выбрана — автоэкспорт выключен'
+                        : _shortPath(folder.path),
+                    style: typography.body,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
-                const SizedBox(height: Gap.small),
-                Row(
-                  children: [
-                    Text('Папка:', style: secondary),
-                    const SizedBox(width: Gap.related),
-                    Expanded(
-                      child: Text(
-                        folder == null ? 'не выбрана — автоэкспорт выключен' : _shortPath(folder.path),
-                        style: typography.body,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: Gap.small),
-                Wrap(
-                  spacing: Gap.related,
-                  runSpacing: Gap.tiny,
-                  children: [
-                    PushButton(
-                      controlSize: ControlSize.regular,
-                      secondary: folder != null,
-                      onPressed: _chooseFolder,
-                      child: Text(folder == null ? 'Выбрать папку…' : 'Изменить папку…'),
-                    ),
-                    if (folder != null) ...[
-                      PushButton(
-                        controlSize: ControlSize.regular,
-                        secondary: true,
-                        onPressed: _exporting ? null : _exportAll,
-                        child: const Text('Выгрузить все встречи'),
-                      ),
-                      PushButton(
-                        controlSize: ControlSize.regular,
-                        secondary: true,
-                        onPressed: _exporting ? null : () => autoExport.setFolder(null),
-                        child: const Text('Выключить'),
-                      ),
-                    ],
-                  ],
+              ],
+            ),
+            const SizedBox(height: Gap.small),
+            Wrap(
+              spacing: Gap.related,
+              runSpacing: Gap.tiny,
+              children: [
+                PushButton(
+                  controlSize: ControlSize.regular,
+                  secondary: folder != null,
+                  onPressed: _chooseFolder,
+                  child: Text(
+                    folder == null ? 'Выбрать папку…' : 'Изменить папку…',
+                  ),
                 ),
                 if (folder != null) ...[
-                  const SizedBox(height: Gap.group),
-                  Row(
-                    children: [
-                      Text('Имя файла:', style: secondary),
-                      const SizedBox(width: Gap.related),
-                      Expanded(
-                        child: MacosTextField(
-                          controller: _template,
-                          placeholder: defaultExportTemplate,
-                          onChanged: _saveTemplate,
-                        ),
-                      ),
-                    ],
+                  PushButton(
+                    controlSize: ControlSize.regular,
+                    secondary: true,
+                    onPressed: _exporting ? null : _exportAll,
+                    child: const Text('Выгрузить все встречи'),
                   ),
-                  const SizedBox(height: Gap.tiny),
-                  Text(
-                    'Подстановки: ${exportTemplateFields.join(', ')}. «/» — подпапки. '
-                    'Например: ${exportPath(_sample, autoExport.template)}.md',
-                    style: secondary,
+                  PushButton(
+                    controlSize: ControlSize.regular,
+                    secondary: true,
+                    onPressed: _exporting
+                        ? null
+                        : () => autoExport.setFolder(null),
+                    child: const Text('Выключить'),
                   ),
-                  Text(
-                    'Новый шаблон действует на следующие выгрузки; «Выгрузить все встречи» '
-                    'переименует уже выгруженные файлы.',
-                    style: secondary,
-                  ),
-                  // Под полем, а не рядом: на узком окне строка с кнопкой не помещается.
-                  if (autoExport.template != defaultExportTemplate) ...[
-                    const SizedBox(height: Gap.tiny),
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: PushButton(
-                        controlSize: ControlSize.regular,
-                        secondary: true,
-                        onPressed: _resetTemplate,
-                        child: const Text('Вернуть стандартное'),
-                      ),
-                    ),
-                  ],
                 ],
-                if (_exporting) ...[
-                  const SizedBox(height: Gap.small),
-                  const ActivityRow('Выгружаю встречи…'),
-                ] else if (_status case final status?) ...[
-                  const SizedBox(height: Gap.small),
-                  Text(status, style: secondary),
-                ],
-                  ],
-                ),
-              ),
+              ],
             ),
+            if (folder != null) ...[
+              const SizedBox(height: Gap.group),
+              Row(
+                children: [
+                  Text('Имя файла:', style: secondary),
+                  const SizedBox(width: Gap.related),
+                  Expanded(
+                    child: MacosTextField(
+                      controller: _template,
+                      placeholder: defaultExportTemplate,
+                      onChanged: _saveTemplate,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: Gap.tiny),
+              Text(
+                'Подстановки: ${exportTemplateFields.join(', ')}. «/» — подпапки. '
+                'Например: ${exportPath(_sample, autoExport.template)}.md',
+                style: secondary,
+              ),
+              Text(
+                'Новый шаблон действует на следующие выгрузки; «Выгрузить все встречи» '
+                'переименует уже выгруженные файлы.',
+                style: secondary,
+              ),
+              // Под полем, а не рядом: на узком окне строка с кнопкой не помещается.
+              if (autoExport.template != defaultExportTemplate) ...[
+                const SizedBox(height: Gap.tiny),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: PushButton(
+                    controlSize: ControlSize.regular,
+                    secondary: true,
+                    onPressed: _resetTemplate,
+                    child: const Text('Вернуть стандартное'),
+                  ),
+                ),
+              ],
+            ],
+            if (_exporting) ...[
+              const SizedBox(height: Gap.small),
+              const ActivityRow('Выгружаю встречи…'),
+            ] else if (_status case final status?) ...[
+              const SizedBox(height: Gap.small),
+              Text(status, style: secondary),
+            ],
           ],
         );
       },
+    );
+  }
+}
+
+/// Страница вкладки: на всю высоту рамки (иначе macos_ui ставит рамку по центру листа),
+/// содержимое — сверху. Прокрутка — только запасная, если окно меньше содержимого.
+class _TabPage extends StatelessWidget {
+  const _TabPage({required this.child});
+
+  final Widget child;
+
+  // Сверху отступ больше: на рамку вкладки заходят переключатели вкладок.
+  static const _padding = EdgeInsets.fromLTRB(
+    Gap.group,
+    Gap.group + Gap.small,
+    Gap.group,
+    Gap.group,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, box) => SingleChildScrollView(
+        padding: _padding,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            minHeight: box.maxHeight - _padding.vertical,
+          ),
+          child: Align(alignment: Alignment.topLeft, child: child),
+        ),
+      ),
     );
   }
 }
@@ -276,5 +313,7 @@ final _sample = Meeting(
 /// «~/Documents/Obsidian» вместо полного пути домашней папки.
 String _shortPath(String path) {
   final home = Platform.environment['HOME'];
-  return home != null && path.startsWith('$home/') ? '~${path.substring(home.length)}' : path;
+  return home != null && path.startsWith('$home/')
+      ? '~${path.substring(home.length)}'
+      : path;
 }
