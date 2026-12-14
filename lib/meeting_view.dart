@@ -4,9 +4,11 @@ import 'package:flutter/material.dart' show SelectionArea;
 import 'package:flutter/services.dart';
 import 'package:macos_ui/macos_ui.dart';
 
+import 'app_globals.dart';
 import 'audio_player.dart';
 import 'echo_filter.dart';
 import 'meetings.dart';
+import 'note_templates.dart';
 import 'speaker_emoji.dart';
 import 'speaker_hints.dart';
 import 'ui.dart';
@@ -17,6 +19,7 @@ class MeetingActions {
     required this.rename,
     required this.renameSpeaker,
     this.regenerateNotes,
+    this.chooseTemplate,
     this.stopNotes,
     required this.export,
     required this.copyNotes,
@@ -32,6 +35,9 @@ class MeetingActions {
 
   /// выбранная модель заново пишет заметки, null во время генерации
   final VoidCallback? regenerateNotes;
+
+  /// Сменить шаблон заметок встречи — заметки сразу пересоздаются им; null во время генерации.
+  final void Function(NoteTemplate template)? chooseTemplate;
 
   /// Остановить пересоздание заметок: прежние остаются.
   final VoidCallback? stopNotes;
@@ -124,6 +130,7 @@ class _MeetingViewState extends State<MeetingView> {
       widget.meeting.readSummary(),
       widget.meeting.readTranscript(),
       widget.meeting.notesOutdated(),
+      widget.meeting.noteTemplateId(),
     ])
       ..then(
         (data) {
@@ -258,6 +265,7 @@ class _MeetingViewState extends State<MeetingView> {
               final summary = snapshot.data?[0] as String?;
               final transcript = snapshot.data?[1] as List<String>? ?? const [];
               final outdated = snapshot.data?[2] == true;
+              final templateId = snapshot.data?[3] as String?;
               final speakers = speakersOf(transcript);
               final hints = {for (final h in suggestSpeakerNames(transcript)) h.speaker: h};
               final subtitle = [
@@ -324,6 +332,13 @@ class _MeetingViewState extends State<MeetingView> {
                     AudioPlayerBar(audio: audio, onSave: actions.saveAudio),
                   ],
                   const SizedBox(height: Gap.group),
+                  if (snapshot.data != null && transcript.isNotEmpty) ...[
+                    NoteTemplatePicker(
+                      selectedId: templateId,
+                      onChanged: progress == null ? actions.chooseTemplate : null,
+                    ),
+                    const SizedBox(height: Gap.small),
+                  ],
                   // Пока данные перечитываются, остаются прежние — без мигания «Загрузка…».
                   if (snapshot.data == null)
                     const ActivityRow('Загрузка…')
@@ -901,6 +916,45 @@ class _TimeLinkState extends State<_TimeLink> {
           style: _hovered ? widget.style.copyWith(color: MacosTheme.of(context).primaryColor) : widget.style,
         ),
       ),
+    );
+  }
+}
+
+/// «Шаблон: Рабочая встреча ▾» над заметками и на экране записи. [selectedId] — шаблон
+/// встречи (null, удалённый или пустой — шаблон по умолчанию); [onChanged] null — неактивна.
+class NoteTemplatePicker extends StatelessWidget {
+  const NoteTemplatePicker({super.key, required this.selectedId, required this.onChanged});
+
+  final String? selectedId;
+  final void Function(NoteTemplate template)? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final typography = MacosTheme.of(context).typography;
+    return ListenableBuilder(
+      listenable: noteTemplates,
+      builder: (context, _) {
+        final selected = noteTemplates.resolve(selectedId);
+        final onChanged = this.onChanged;
+        return Row(
+          children: [
+            Text('Шаблон:', style: typography.body.copyWith(color: secondaryLabel(context))),
+            const SizedBox(width: Gap.related),
+            MacosPopupButton<String>(
+              value: selected.id,
+              onChanged: onChanged == null
+                  ? null
+                  : (id) {
+                      if (noteTemplates.byId(id) case final t? when id != selected.id) onChanged(t);
+                    },
+              items: [
+                for (final t in noteTemplates.all)
+                  if (t.usable || t.id == selected.id) MacosPopupMenuItem(value: t.id, child: Text(t.name)),
+              ],
+            ),
+          ],
+        );
+      },
     );
   }
 }

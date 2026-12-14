@@ -35,11 +35,22 @@ class Meeting {
   }
 
   /// Путь файла, под которым встреча в последний раз выгружена в папку автоэкспорта.
-  Future<String?> exportedFile() async {
+  Future<String?> exportedFile() => _metaString(dir, 'exportedFile');
+
+  /// Каким шаблоном заметок писать (или написаны) заметки встречи; null — шаблон по умолчанию.
+  Future<String?> noteTemplateId() => noteTemplateIdOf(dir);
+
+  /// [noteTemplateId] по папке встречи — для встречи, которая ещё обрабатывается.
+  static Future<String?> noteTemplateIdOf(Directory dir) => _metaString(dir, 'noteTemplate');
+
+  static Future<String?> _metaString(Directory dir, String key) async {
     final file = File('${dir.path}/meeting.json');
     if (!await file.exists()) return null;
     try {
-      return (jsonDecode(await file.readAsString()) as Map)['exportedFile'] as String?;
+      return switch ((jsonDecode(await file.readAsString()) as Map)[key]) {
+        final String value => value,
+        _ => null,
+      };
     } on FormatException {
       return null;
     }
@@ -150,6 +161,10 @@ class MeetingStore {
   /// пользователь может закрыть окно сразу после нажатия "Остановить"
   /// Встреча выгружена в папку автоэкспорта файлом [path].
   void setExportedFile(Directory dir, String path) => _updateMetaSync(dir, {'exportedFile': path});
+
+  /// Шаблон заметок встречи: им пишутся следующие заметки и «Пересоздать заметки»;
+  /// null — шаблон по умолчанию.
+  void setNoteTemplate(Directory dir, String? id) => _updateMetaSync(dir, {'noteTemplate': id});
 
   void clearProcessingSync(Directory dir) =>
       _updateMetaSync(dir, {'processing': null, 'processingModel': null});

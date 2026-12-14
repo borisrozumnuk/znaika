@@ -15,6 +15,7 @@ import 'package:znaika/database.dart';
 import 'package:znaika/home_page.dart';
 import 'package:znaika/meeting_view.dart';
 import 'package:znaika/meetings.dart';
+import 'package:znaika/note_templates.dart';
 import 'package:znaika/model_manager.dart';
 import 'package:znaika/model_manifest.dart';
 import 'package:znaika/recorder_page.dart';
@@ -509,6 +510,105 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   });
 
+  macTest('просмотр встречи: другой шаблон в строке над заметками — пересоздать им', (tester) async {
+    final chosen = <String>[];
+    await pump(
+      tester,
+      MacosWindow(
+        child: MeetingView(
+          meeting: meeting,
+          actions: MeetingActions(
+            rename: (_) async {},
+            renameSpeaker: (_, _) async {},
+            chooseTemplate: (t) => chosen.add(t.name),
+            export: () {},
+            copyNotes: () {},
+            delete: () {},
+          ),
+        ),
+      ),
+      mode: ThemeMode.light,
+      size: const Size(1280, 800),
+    );
+    await tester.tap(find.text('Рабочая встреча'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Ретро').last);
+    await tester.pumpAndSettle();
+    expect(chosen, ['Ретро']);
+    expect(tester.takeException(), isNull);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  macTest('настройки: шаблоны заметок — правка и сброс встроенного, свой шаблон', (tester) async {
+    addTearDown(() {
+      for (final t in noteTemplates.all) {
+        t.builtin ? noteTemplates.reset(t) : noteTemplates.delete(t);
+      }
+    });
+    Finder field(String text) =>
+        find.byWidgetPredicate((w) => w is MacosTextField && w.controller?.text == text);
+    Finder button(String label) => find.widgetWithText(PushButton, label);
+    final emptyTitle = find.byWidgetPredicate(
+      (w) => w is MacosTextField && w.placeholder == 'Название раздела' && w.controller?.text == '',
+    );
+    await pump(
+      tester,
+      MacosWindow(child: SettingsSheet(exportAll: () async => 0, tab: SettingsTab.templates)),
+      mode: ThemeMode.light,
+      size: const Size(1280, 800),
+    );
+    expect(find.text('Шаблоны заметок'), findsOneWidget);
+    expect(find.text('Используется по умолчанию'), findsOneWidget);
+    expect(button('Сбросить изменения'), findsNothing);
+
+    // Правка встроенного сохраняется сразу; «Сбросить изменения» — с подтверждением.
+    await tester.enterText(field('Кратко'), 'Итог встречи');
+    await tester.pumpAndSettle();
+    expect(noteTemplates.defaultTemplate.sections.first.title, 'Итог встречи');
+    await tester.tap(button('Сбросить изменения'));
+    await tester.pumpAndSettle();
+    expect(find.text('Вернуть шаблон к исходному виду?'), findsOneWidget);
+    expect(find.text('Ваши изменения будут удалены.'), findsOneWidget);
+    await tester.tap(button('Сбросить'));
+    await tester.pumpAndSettle();
+    expect(field('Кратко'), findsOneWidget);
+    expect(noteTemplates.isChanged(workMeetingTemplate), isFalse);
+    expect(button('Сбросить изменения'), findsNothing);
+
+    // Новый шаблон — пустой: выбрать нельзя, пока нет разделов.
+    await tester.tap(button('Новый шаблон'));
+    await tester.pumpAndSettle();
+    expect(find.text('Добавьте хотя бы один раздел'), findsOneWidget);
+    expect(tester.widget<PushButton>(button('Использовать по умолчанию')).onPressed, isNull);
+    await tester.tap(button('Добавить раздел'));
+    await tester.pumpAndSettle();
+    await tester.enterText(emptyTitle, 'Цели');
+    await tester.pumpAndSettle();
+    expect(find.text('Добавьте хотя бы один раздел'), findsNothing);
+    await tester.tap(button('Добавить раздел'));
+    await tester.pumpAndSettle();
+    await tester.enterText(emptyTitle, 'цели');
+    await tester.pumpAndSettle();
+    expect(find.text('Такой раздел уже есть'), findsOneWidget);
+    final mine = noteTemplates.all.last;
+    expect(mine.name, 'Новый шаблон');
+    expect(mine.usedSections.map((s) => s.title), ['Цели']);
+
+    await tester.tap(button('Использовать по умолчанию'));
+    await tester.pumpAndSettle();
+    expect(noteTemplates.defaultTemplate.id, mine.id);
+    await tester.tap(button('Удалить'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Шаблон по умолчанию станет «Рабочая встреча»'), findsOneWidget);
+    await tester.tap(button('Удалить').last);
+    await tester.pumpAndSettle();
+    expect(noteTemplates.all.where((t) => !t.builtin), isEmpty);
+    expect(noteTemplates.defaultTemplate.id, 'work');
+    expect(tester.takeException(), isNull);
+  });
+
   macTest('настройки: папка автоэкспорта — выбор, «Выгрузить все встречи», «Выключить»', (tester) async {
     final chosen = '${root.path}/Экспорт';
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -557,6 +657,28 @@ void main() {
     expect(autoExport.folder, isNull);
     expect(find.textContaining('автоэкспорт выключен'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  macTest('шаблон над заметками: пересоздание не удалось — выбор шаблона откатывается', (tester) async {
+    await pump(tester, const HomePage(), mode: ThemeMode.light, size: const Size(1280, 800));
+    await settle(tester, until: find.text('Встреча с подсказкой'));
+    await tester.tap(find.text('Встреча с подсказкой'));
+    await settle(tester, until: find.text('Шаблон:'));
+    await tester.tap(find.text('Рабочая встреча'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Ретро').last);
+    // Модель в тестах не скачана — пересоздание заканчивается ошибкой, заметки прежние.
+    await settle(tester, until: find.text('Не удалось пересоздать заметки'));
+    expect(find.text('Не удалось пересоздать заметки'), findsOneWidget);
+    expect(await tester.runAsync(() => Meeting.noteTemplateIdOf(withHint.dir)), isNull);
+    await tester.tap(find.widgetWithText(PushButton, 'OK').first);
+    await settle(tester, until: find.text('Рабочая встреча'));
+    expect(find.text('Рабочая встреча'), findsOneWidget);
+    expect(find.text('Ретро'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
   });
 
   macTest('меню приложения: «Настройки…» — ⌘,', (tester) async {
@@ -774,6 +896,29 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   });
 
+  macTest('новая встреча: шаблон заметок можно выбрать до начала записи', (tester) async {
+    await pump(
+      tester,
+      MacosWindow(
+        child: RecorderPage(store: meetingStore, recording: ValueNotifier(false), onRecorded: (_) async {}),
+      ),
+      mode: ThemeMode.light,
+      size: const Size(760, 520),
+    );
+    await tester.pump();
+    expect(find.text('Начать запись'), findsOneWidget);
+    expect(find.text('Шаблон:'), findsOneWidget);
+    expect(find.text('Рабочая встреча'), findsOneWidget);
+    await tester.tap(find.text('Рабочая встреча'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Дейли').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Дейли'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+  });
+
   macTest('щелчок по 🦊 в расшифровке встречи — диалог имени для этого собеседника', (tester) async {
     final named = <(String, String)>[];
     final actions = MeetingActions(
@@ -909,6 +1054,15 @@ void main() {
         expect(find.text('Кратко'), findsOneWidget);
         // Заголовок — только в тулбаре, без дубля в содержимом.
         expect(find.text(meeting.title), findsOneWidget);
+        // Над заметками — шаблон встречи (по умолчанию «Рабочая встреча»).
+        expect(find.text('Шаблон:'), findsOneWidget);
+        expect(find.text('Рабочая встреча'), findsOneWidget);
+        // На маленьком окне расшифровка ниже края — прокручиваем к ней.
+        await tester.scrollUntilVisible(
+          find.textContaining('Расшифровка · 2 реплик'),
+          100,
+          scrollable: find.byType(Scrollable).first,
+        );
         expect(find.textContaining('Расшифровка · 2 реплик'), findsOneWidget);
         // Расшифровка разворачивается без переполнений.
         await tester.tap(find.textContaining('Расшифровка · 2 реплик'));

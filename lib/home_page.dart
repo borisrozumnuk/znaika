@@ -211,7 +211,9 @@ class _HomePageState extends State<HomePage> {
 
   /// модель заново пишет заметки по расшифровке - например, после того как собеседники
   /// получили имена. заголовок не меняется, его мог задать пользователь
-  Future<void> _regenerateNotes(Meeting meeting, {Object? binding}) async {
+  /// [onNotWritten] — заметки не пересозданы: остановили кнопкой или ошибка (не выход из
+  /// приложения — тогда пересоздание продолжится при запуске).
+  Future<void> _regenerateNotes(Meeting meeting, {Object? binding, VoidCallback? onNotWritten}) async {
     final key = meeting.dir.path;
     if (_notesJobs.containsKey(key)) return;
     var stage = 'Подготовка…';
@@ -232,6 +234,7 @@ class _HomePageState extends State<HomePage> {
       await model.regenerate(
         _store,
         meeting,
+        template: noteTemplates.resolve(await meeting.noteTemplateId()),
         onProgress: (s) => update(NotesProgress(stage = s)),
         onText: (text) => update(NotesProgress(stage, text)),
         stop: stop,
@@ -239,8 +242,10 @@ class _HomePageState extends State<HomePage> {
     } on NotesStopped {
       // Остановили кнопкой: прежние заметки и пометка «устарели» остаются.
       logLine('Пересоздание заметок остановлено: ${meeting.dir.path}');
+      if (!stop.interrupted) onNotWritten?.call();
     } catch (e) {
       logLine('Пересоздание заметок не удалось: $e');
+      onNotWritten?.call();
       if (selftestMode) {
         stdout.writeln('SELFTEST regenerate error: $e');
         exit(1);
@@ -281,9 +286,13 @@ class _HomePageState extends State<HomePage> {
       } else if (recorded.summarize && !stop.stopped) {
         await _reload();
         update(NotesProgress(stage = 'Подготовка…'));
+        // Шаблон, выбранный во время записи, или шаблон по умолчанию — встреча его запоминает.
+        final template = noteTemplates.resolve(await Meeting.noteTemplateIdOf(recorded.dir));
+        _store.setNoteTemplate(recorded.dir, template.id);
         title = await generateRecordedNotes(
           recorded.model,
           lines,
+          template: template,
           outFile: File('$key/summary.md'),
           savedSummary: await recorded.readSavedSummary?.call(),
           onProgress: (s) => update(NotesProgress(stage = s)),
@@ -498,6 +507,16 @@ class _HomePageState extends State<HomePage> {
     regenerateNotes: _notesJobs.containsKey(meeting.dir.path)
         ? null
         : () => _regenerateNotes(meeting),
+    chooseTemplate: _notesJobs.containsKey(meeting.dir.path)
+        ? null
+        : (template) async {
+            // Шаблон запоминается до пересоздания: прервётся выходом — продолжится им же.
+            // Остановили или ошибка — заметки прежние, и шаблон возвращается прежний.
+            final previous = await meeting.noteTemplateId();
+            _store.setNoteTemplate(meeting.dir, template.id);
+            await _reload(); // строка шаблона сразу показывает выбранный
+            await _regenerateNotes(meeting, onNotWritten: () => _store.setNoteTemplate(meeting.dir, previous));
+          },
     stopNotes: () => _stopNotes(meeting),
     export: () => _export(meeting),
     saveAudio: () => _saveAudio(meeting),

@@ -6,6 +6,7 @@ import 'package:litert_lm/litert_lm.dart';
 
 import 'llm_provider.dart';
 import 'log.dart';
+import 'note_templates.dart';
 
 /// Выжимка встречи встроенной Gemma 4 E4B на LiteRT-LM.
 /// Повторяет asr-proto/summarize.py: те же промпты, два прохода, map-reduce.
@@ -44,19 +45,18 @@ const _system = '''Ты помощник, который делает замет
 - После утверждения ставь таймкод из расшифровки в формате [мм:сс].''';
 
 // Выжимка делается в два прохода, как у Foresight: маленькая модель в одном
-// запросе на всё теряет задачи собеседников и открытые вопросы.
-const _summaryTemplate = '''## Кратко
-2–4 предложения: о чём встреча и чем закончилась.
+// запросе на всё теряет задачи собеседников и открытые вопросы. Первый проход — разделы
+// шаблона заметок, второй — задачи и открытые вопросы, если шаблон их ищет (docs/adr/0017).
 
-## Обсуждение
-Ключевые темы списком; под каждой — главное, что сказали.
+/// Разделы шаблона для промпта: «## Название» и подсказка под ним.
+String _sectionsTemplate(List<NoteSection> sections) => [
+  for (final s in sections) s.hint.isEmpty ? '## ${s.title}' : '## ${s.title}\n${s.hint}',
+].join('\n\n');
 
-## Решения
-Что решили. Если решений не было — «Нет».''';
+String _summaryPrompt(String source, NoteTemplate template) =>
+    '''Сделай заметки по встрече в Markdown строго по шаблону:
 
-String _summaryPrompt(String source) => '''Сделай заметки по встрече в Markdown строго по шаблону:
-
-$_summaryTemplate
+${_sectionsTemplate(template.usedSections)}
 
 $source''';
 
@@ -101,15 +101,33 @@ $_actionsTemplate
 
 $source''';
 
-String _fullPrompt(String source) => '''Сделай заметки по встрече. $_actionRules
+/// «из пяти разделов»: родительный падеж числа разделов (их не больше [maxNoteSections]).
+String _sectionsCount(int n) =>
+    const ['', 'одного раздела', 'двух разделов', 'трёх разделов', 'четырёх разделов', 'пяти разделов',
+        'шести разделов', 'семи разделов', 'восьми разделов'].elementAtOrNull(n) ??
+    '$n разделов';
 
-Ответь в Markdown строго по шаблону из пяти разделов, без вступления:
+/// Все разделы за один запрос — для внешней модели.
+String _fullPrompt(String source, NoteTemplate template) {
+  final sections = template.usedSections;
+  if (!template.findTasks) {
+    return '''Сделай заметки по встрече. Ответь в Markdown строго по шаблону из ${_sectionsCount(sections.length)}, без вступления:
 
-$_summaryTemplate
+${_sectionsTemplate(sections)}
+
+$source''';
+  }
+  if (sections.isEmpty) return _actionsPrompt(source);
+  return '''Сделай заметки по встрече. $_actionRules
+
+Ответь в Markdown строго по шаблону из ${_sectionsCount(sections.length + taskSectionTitles.length)}, без вступления:
+
+${_sectionsTemplate(sections)}
 
 $_actionsTemplate
 
 $source''';
+}
 
 String _transcriptSource(String text) => '<расшифровка>\n$text\n</расшифровка>';
 
@@ -164,8 +182,8 @@ String cleanSummary(String raw, {required List<String> sections}) {
 }
 
 /// внешняя модель пишет все разделы за один проход и может обернуть ответ в Markdown
-String cleanExternalSummary(String raw) {
-  const sections = ['Кратко', 'Обсуждение', 'Решения', 'Задачи', 'Открытые вопросы'];
+String cleanExternalSummary(String raw, [NoteTemplate template = workMeetingTemplate]) {
+  final sections = template.allSectionTitles;
   final clean = cleanSummary(raw.replaceAll(RegExp(r'^```.*$', multiLine: true), ''), sections: sections);
   final blocks = <String, String>{};
   for (final block in clean.split(RegExp(r'(?=^##\s+)', multiLine: true))) {
@@ -290,23 +308,25 @@ Future<String> writeMeetingNotes(
   void Function(String stage)? onProgress,
   void Function(String text)? onText,
   NotesStop? stop,
+  NoteTemplate template = workMeetingTemplate,
 }) async {
   if (stop?.stopped ?? false) throw const NotesStopped();
+  if (!template.usable) throw const LlmException('В шаблоне заметок нет ни одного раздела.');
   if (provider is LocalLlmProvider) {
     return provider.summarize(lines,
-        outFile: outFile, onProgress: onProgress, onText: onText, stop: stop);
+        outFile: outFile, onProgress: onProgress, onText: onText, stop: stop, template: template);
   }
   Future<String> ask(String prompt) => provider.complete(prompt, system: _system, task: LlmTask.notes, stop: stop);
 
   onProgress?.call('Пишу заметки…');
   String raw;
   try {
-    raw = await ask(_fullPrompt(_transcriptSource(lines.join('\n'))));
+    raw = await ask(_fullPrompt(_transcriptSource(lines.join('\n')), template));
   } on ContextLengthExceeded {
     if (lines.length < 2) rethrow;
-    raw = await _externalNotesByParts(lines, ask, onProgress);
+    raw = await _externalNotesByParts(lines, ask, onProgress, template);
   }
-  final summary = cleanExternalSummary(raw);
+  final summary = cleanExternalSummary(raw, template);
   if (summary.isEmpty) throw const LlmException('Модель не вернула заметки в нужном формате.');
   await _saveSummary(outFile, summary, stop);
   return summary;
@@ -327,6 +347,7 @@ Future<String> _externalNotesByParts(
   List<String> lines,
   Future<String> Function(String) ask,
   void Function(String)? onProgress,
+  NoteTemplate template,
 ) async {
   final chunks = _splitExternal(lines);
   var parts = await _summarizeChunks(chunks, ask, onProgress);
@@ -335,7 +356,7 @@ Future<String> _externalNotesByParts(
   while (true) {
     onProgress?.call('Пишу заметки…');
     try {
-      return await ask(_fullPrompt(_notesSource(parts)));
+      return await ask(_fullPrompt(_notesSource(parts), template));
     } on ContextLengthExceeded {
       if (parts.length == 1) rethrow;
       final groups = groupForMerge(parts, _characters, limit);
@@ -408,7 +429,16 @@ class LocalLlmProvider implements LlmProvider {
     void Function(String stage)? onProgress,
     void Function(String text)? onText,
     NotesStop? stop,
-  }) => _engine.summarize(lines, file: file, outFile: outFile, onProgress: onProgress, onText: onText, stop: stop);
+    NoteTemplate template = workMeetingTemplate,
+  }) => _engine.summarize(
+    lines,
+    file: file,
+    outFile: outFile,
+    onProgress: onProgress,
+    onText: onText,
+    stop: stop,
+    template: template,
+  );
 
   @override
   Future<String> complete(
@@ -657,12 +687,20 @@ class Summarizer {
     void Function(String stage)? onProgress,
     void Function(String textSoFar)? onText,
     NotesStop? stop,
+    NoteTemplate template = workMeetingTemplate,
   }) {
     if (_jobs > 0) onProgress?.call('Жду, пока Gemma допишет другие заметки…');
     return _exclusive(() async {
       if (stop?.stopped ?? false) throw const NotesStopped();
       try {
-        return await _summarize(lines, outFile: outFile, onProgress: onProgress, onText: onText, stop: stop);
+        return await _summarize(
+          lines,
+          outFile: outFile,
+          onProgress: onProgress,
+          onText: onText,
+          stop: stop,
+          template: template,
+        );
       } finally {
         await _locked(() async => _backToGpu());
       }
@@ -675,6 +713,7 @@ class Summarizer {
     void Function(String stage)? onProgress,
     void Function(String textSoFar)? onText,
     NotesStop? stop,
+    required NoteTemplate template,
   }) async {
     onProgress?.call('Загрузка модели…');
     // Подсчёт токенов — тоже модель: между запросами её мог занять чат.
@@ -700,9 +739,10 @@ class Summarizer {
     }
 
     final done = <String>[];
-    for (final (stage, prompt, sections) in [
-      ('Пишу выжимку…', _summaryPrompt(source), const ['Кратко', 'Обсуждение', 'Решения']),
-      ('Ищу задачи и открытые вопросы…', _actionsPrompt(source), const ['Задачи', 'Открытые вопросы']),
+    final sections = template.usedSections;
+    for (final (stage, prompt, titles) in [
+      if (sections.isNotEmpty) ('Пишу выжимку…', _summaryPrompt(source, template), [for (final s in sections) s.title]),
+      if (template.findTasks) ('Ищу задачи и открытые вопросы…', _actionsPrompt(source), taskSectionTitles),
     ]) {
       onProgress?.call(stage);
       final answer = await _ask(
@@ -711,7 +751,7 @@ class Summarizer {
         onText: (text) => onText?.call([...done, text].join('\n\n')),
         stop: stop,
       );
-      done.add(cleanSummary(answer, sections: sections));
+      done.add(cleanSummary(answer, sections: titles));
     }
 
     final summary = done.join('\n\n');

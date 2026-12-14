@@ -113,6 +113,10 @@ class _RecorderPageState extends State<RecorderPage> {
   Duration _pausedTotal = Duration.zero;
   List<CapturedFile> _files = [];
   String? _recordingDir;
+
+  /// Шаблон заметок этой записи — выбран до начала или во время записи; null — шаблон
+  /// по умолчанию. После записи сбрасывается: следующая начнётся снова с шаблона по умолчанию.
+  String? _templateId;
   bool _transcribing = false;
   Transcript? _transcript;
   LiveTranscriber? _live;
@@ -415,6 +419,8 @@ class _RecorderPageState extends State<RecorderPage> {
         streamAudio: true,
       );
       _recordingDir = outDir;
+      // Шаблон, выбранный до начала записи.
+      if (_templateId case final id?) widget.store.setNoteTemplate(Directory(outDir), id);
       _levelsSub = MeetCapture.levels.listen((levels) => setState(() {
             _levels = levels;
             // −120 дБ — идеальная тишина (нули): так выглядит и канал без разрешения.
@@ -570,6 +576,7 @@ class _RecorderPageState extends State<RecorderPage> {
   Future<void> _finishWithModel(MeetingModel model, bool summarize) async {
     await _stop();
     final dir = _recordingDir;
+    _templateId = null;
     final live = _live;
     _live = null;
     final names = Map.of(_speakerNames);
@@ -788,6 +795,21 @@ class _RecorderPageState extends State<RecorderPage> {
           ],
         ),
       ),
+      // Шаблон для заметок, которые напишутся после записи (docs/adr/0017).
+      // Шаблон для заметок этой записи — до начала и во время записи (docs/adr/0017).
+      if (_recording || !_processing) ...[
+        const SizedBox(height: Gap.small),
+        NoteTemplatePicker(
+          selectedId: _templateId,
+          onChanged: _busy
+              ? null
+              : (template) {
+                  final dir = _recordingDir;
+                  if (_recording && dir != null) widget.store.setNoteTemplate(Directory(dir), template.id);
+                  setState(() => _templateId = template.id);
+                },
+        ),
+      ],
       if (othersSilent) ...[
         const SizedBox(height: Gap.small),
         Callout(

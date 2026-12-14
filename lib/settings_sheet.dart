@@ -6,14 +6,16 @@ import 'package:macos_ui/macos_ui.dart';
 import 'app_globals.dart';
 import 'auto_export.dart';
 import 'meetings.dart';
+import 'note_templates_panel.dart';
 import 'platform_files.dart';
 import 'summary_models.dart';
 import 'ui.dart';
 
 /// Вкладки настроек — в порядке их показа.
-enum SettingsTab { models, export }
+enum SettingsTab { models, export, templates }
 
-/// «Настройки…» (⌘,): вкладки «Модели» (модель для заметок) и «Экспорт» (автоэкспорт Markdown).
+/// «Настройки…» (⌘,): вкладки «Модели» (модель для заметок), «Экспорт» (автоэкспорт Markdown)
+/// и «Шаблоны» (шаблоны заметок).
 /// [tab] — открыть на этой вкладке (щелчок по модели у кнопок окна — «Модели»); null — на той,
 /// где были в прошлый раз за этот запуск, в первый раз — «Модели».
 class SettingsSheet extends StatefulWidget {
@@ -126,11 +128,13 @@ class _SettingsSheetState extends State<SettingsSheet> {
                   tabs: const [
                     MacosTab(label: 'Модели'),
                     MacosTab(label: 'Экспорт'),
+                    MacosTab(label: 'Шаблоны'),
                   ],
                   children: [
                     for (final tab in [
                       const SummaryModelsPanel(),
                       _exportTab(context),
+                      const NoteTemplatesPanel(),
                     ])
                       _TabPage(child: tab),
                   ],

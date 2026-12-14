@@ -8,6 +8,7 @@ import 'external_profile.dart';
 import 'llm_provider.dart';
 import 'meetings.dart';
 import 'model_manifest.dart';
+import 'note_templates.dart';
 import 'summarizer.dart';
 import 'summary_models.dart';
 
@@ -43,6 +44,7 @@ class MeetingModel {
     void Function(String stage)? onProgress,
     void Function(String text)? onText,
     NotesStop? stop,
+    NoteTemplate template = workMeetingTemplate,
   }) async {
     await store.setProcessing(meeting.dir, true, binding: binding, operation: ProcessingOperation.regenerate);
     var interrupted = false;
@@ -59,7 +61,9 @@ class MeetingModel {
         onProgress: onProgress,
         onText: onText,
         stop: stop,
+        template: template,
       );
+      store.setNoteTemplate(meeting.dir, template.id);
       await store.notesRegenerated(meeting);
     } on NotesStopped {
       interrupted = stop?.interrupted ?? false;
@@ -111,13 +115,22 @@ Future<String> generateRecordedNotes(
   NotesStop? stop,
   String? savedSummary,
   void Function(Object error)? onTitleError,
+  NoteTemplate template = workMeetingTemplate,
 }) async {
   if (model == null) throw unavailableModel;
   await waitForSummaryModel(model.local, (stage) => onProgress?.call(stage), stop: stop);
   final provider = model.provider();
   final summary = savedSummary != null && savedSummary.isNotEmpty
       ? savedSummary
-      : await writeMeetingNotes(provider, lines, outFile: outFile, onProgress: onProgress, onText: onText, stop: stop);
+      : await writeMeetingNotes(
+          provider,
+          lines,
+          outFile: outFile,
+          onProgress: onProgress,
+          onText: onText,
+          stop: stop,
+          template: template,
+        );
   onProgress?.call('Придумываю заголовок…');
   onText?.call(summary);
   return createMeetingTitle(provider, summary, stop: stop, onError: onTitleError);
