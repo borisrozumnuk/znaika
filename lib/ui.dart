@@ -337,11 +337,14 @@ class _PlayTriangle extends CustomPainter {
 
 /// Сворачиваемый блок со стрелкой, как раскрывающиеся группы в Finder.
 class Disclosure extends StatefulWidget {
-  const Disclosure({super.key, required this.title, required this.child, this.initiallyExpanded = false});
+  const Disclosure({super.key, required this.title, required this.child, this.initiallyExpanded = false, this.trailing});
 
   final String title;
   final Widget child;
   final bool initiallyExpanded;
+
+  /// Сразу после заголовка (например, кнопка «Скопировать»); щелчок по нему блок не раскрывает.
+  final Widget? trailing;
 
   @override
   State<Disclosure> createState() => _DisclosureState();
@@ -350,30 +353,53 @@ class Disclosure extends StatefulWidget {
 class _DisclosureState extends State<Disclosure> {
   late bool _expanded = widget.initiallyExpanded;
 
+  Widget _toggle(Widget child) => MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: () => setState(() => _expanded = !_expanded),
+          child: child,
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        MouseRegion(
-          cursor: SystemMouseCursors.click,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: () => setState(() => _expanded = !_expanded),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: Gap.tiny),
-              child: Row(
-                children: [
-                  AnimatedRotation(
-                    turns: _expanded ? 0.25 : 0,
-                    duration: const Duration(milliseconds: 150),
-                    child: MacosIcon(CupertinoIcons.chevron_right, size: 12, color: secondaryLabel(context)),
+        // Высота строки — по заголовку (и кнопке, если она есть); пустое место справа её не меняет.
+        IntrinsicHeight(
+          child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Flexible(
+              child: _toggle(
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: Gap.tiny),
+                  // По центру строки: рядом может быть кнопка выше текста.
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    widthFactor: 1,
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      AnimatedRotation(
+                        turns: _expanded ? 0.25 : 0,
+                        duration: const Duration(milliseconds: 150),
+                        child: MacosIcon(CupertinoIcons.chevron_right, size: 12, color: secondaryLabel(context)),
+                      ),
+                      const SizedBox(width: Gap.tiny),
+                      Flexible(child: Text(widget.title, style: MacosTheme.of(context).typography.headline)),
+                    ],
                   ),
-                  const SizedBox(width: Gap.tiny),
-                  Text(widget.title, style: MacosTheme.of(context).typography.headline),
-                ],
+                  ),
+                ),
               ),
             ),
+            if (widget.trailing case final trailing?) ...[const SizedBox(width: Gap.tiny), trailing],
+            // Пустое место справа тоже раскрывает блок, как раньше вся строка.
+            Expanded(child: _toggle(const SizedBox.expand())),
+          ],
           ),
         ),
         if (_expanded) Padding(padding: const EdgeInsets.only(top: Gap.related), child: widget.child),

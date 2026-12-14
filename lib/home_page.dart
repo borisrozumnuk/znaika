@@ -368,6 +368,13 @@ class _HomePageState extends State<HomePage> {
   }
 
   /// Заметки в буфер обмена (Markdown); если заметок нет — расшифровка.
+  /// Расшифровка в буфер обмена — как на экране, с эмодзи и именами собеседников.
+  Future<void> _copyTranscript(Meeting meeting) async {
+    final transcript = await meeting.readTranscript();
+    if (transcript.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: transcriptForCopy(transcript)));
+  }
+
   Future<void> _copyNotes(Meeting meeting) async {
     final summary = await meeting.readSummary();
     final text = (summary != null && summary.isNotEmpty)
@@ -466,6 +473,7 @@ class _HomePageState extends State<HomePage> {
     export: () => _export(meeting),
     saveAudio: () => _saveAudio(meeting),
     copyNotes: () => _copyNotes(meeting),
+    copyTranscript: () => _copyTranscript(meeting),
     delete: () => _confirmDelete(meeting),
   );
 
@@ -563,6 +571,15 @@ class _HomePageState extends State<HomePage> {
                   shift: true,
                 ),
                 onSelected: forSelected(_copyNotes),
+              ),
+              PlatformMenuItem(
+                label: 'Скопировать расшифровку',
+                shortcut: const SingleActivator(
+                  LogicalKeyboardKey.keyC,
+                  meta: true,
+                  alt: true,
+                ),
+                onSelected: forSelected(_copyTranscript),
               ),
             ],
           ),

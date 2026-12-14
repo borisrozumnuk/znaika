@@ -6,6 +6,7 @@ import 'package:drift/drift.dart';
 import 'audio_archive.dart';
 import 'database.dart';
 import 'echo_filter.dart';
+import 'speaker_emoji.dart';
 
 /// Встреча = папка записи: transcript.md, summary.md и meeting.json; звук — system.wav и
 /// mic.wav, пока встреча не обработана, затем сжатый audio.m4a для прослушивания
@@ -455,6 +456,9 @@ String meetingMarkdown(Meeting meeting, {String? summary, List<String> transcrip
   }
   return buffer.toString();
 }
+
+/// Расшифровка для буфера обмена — как на экране: «[мм:сс] 🦊: текст», по реплике в строке.
+String transcriptForCopy(List<String> transcript) => withSpeakerEmoji(transcript.join('\n'));
 
 /// «2026-10-13 Перенос демо.md»: дата для сортировки в Finder, без символов, запрещённых в именах.
 String exportFileName(Meeting meeting, {String extension = 'md'}) {

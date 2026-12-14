@@ -20,6 +20,7 @@ class MeetingActions {
     this.stopNotes,
     required this.export,
     required this.copyNotes,
+    this.copyTranscript,
     required this.delete,
     this.saveAudio,
   });
@@ -36,6 +37,9 @@ class MeetingActions {
   final VoidCallback? stopNotes;
   final VoidCallback export;
   final VoidCallback copyNotes;
+
+  /// «Скопировать расшифровку» — кнопка у заголовка расшифровки; null — кнопки нет.
+  final VoidCallback? copyTranscript;
   final VoidCallback delete;
 
   /// Сохранить звук встречи (audio.m4a) через панель «Сохранить»; null — кнопки нет.
@@ -368,6 +372,19 @@ class _MeetingViewState extends State<MeetingView> {
                     const SizedBox(height: Gap.group),
                     Disclosure(
                       title: 'Расшифровка · ${transcript.length} реплик',
+                      trailing: switch (actions.copyTranscript) {
+                        final copy? => MacosTooltip(
+                            message: 'Скопировать расшифровку',
+                            child: MacosIconButton(
+                              semanticLabel: 'Скопировать расшифровку',
+                              icon: MacosIcon(CupertinoIcons.doc_on_clipboard, size: 16, color: secondaryLabel(context)),
+                              boxConstraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                              padding: const EdgeInsets.all(4),
+                              onPressed: copy,
+                            ),
+                          ),
+                        _ => null,
+                      },
                       child: TranscriptLines(
                         transcript,
                         // Щелчок по 🦊 в реплике — тот же диалог имени, что в «Участниках».

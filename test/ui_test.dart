@@ -454,6 +454,60 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  macTest('«Скопировать расшифровку»: кнопка у заголовка расшифровки и пункт меню', (tester) async {
+    var copied = 0;
+    MeetingActions actionsWith(VoidCallback? copyTranscript) => MeetingActions(
+          rename: (_) async {},
+          renameSpeaker: (_, _) async {},
+          export: () {},
+          copyNotes: () {},
+          copyTranscript: copyTranscript,
+          delete: () {},
+        );
+    final copyButton =
+        find.byWidgetPredicate((w) => w is MacosIconButton && w.semanticLabel == 'Скопировать расшифровку');
+    await pump(tester, MacosWindow(child: MeetingView(meeting: withHint, actions: actionsWith(() => copied++))),
+        mode: ThemeMode.light, size: const Size(760, 520));
+    await settle(tester, until: find.textContaining('Расшифровка · 2 реплик'));
+    expect(copyButton, findsOneWidget);
+    // Иконка — сразу после «… · 2 реплик», а не у правого края.
+    final title = tester.getRect(find.textContaining('Расшифровка · 2 реплик'));
+    final icon = tester.getRect(copyButton);
+    expect(icon.left - title.right, inInclusiveRange(0, 16));
+    await tester.tap(copyButton);
+    await tester.pump();
+    expect(copied, 1);
+    // Щелчок по кнопке расшифровку не раскрывает.
+    expect(find.textContaining('Слушай, Кость', findRichText: true), findsNothing);
+    expect(tester.takeException(), isNull);
+
+    // Без действия — без кнопки.
+    await pump(tester, MacosWindow(child: MeetingView(meeting: withHint, actions: actionsWith(null))),
+        mode: ThemeMode.light, size: const Size(760, 520));
+    await settle(tester, until: find.textContaining('Расшифровка · 2 реплик'));
+    expect(copyButton, findsNothing);
+  });
+
+  macTest('меню «Встреча»: «Скопировать расшифровку» — ⌥⌘C', (tester) async {
+    await pump(tester, const HomePage(), mode: ThemeMode.light, size: const Size(1280, 800));
+    await settle(tester, until: find.text('Встреча с подсказкой'));
+    final item = tester
+        .widget<PlatformMenuBar>(find.byType(PlatformMenuBar))
+        .menus
+        .whereType<PlatformMenu>()
+        .expand((menu) => menu.menus)
+        .whereType<PlatformMenuItemGroup>()
+        .expand((group) => group.members)
+        .whereType<PlatformMenuItem>()
+        .firstWhere((item) => item.label == 'Скопировать расшифровку');
+    final shortcut = item.shortcut! as SingleActivator;
+    expect((shortcut.trigger, shortcut.meta, shortcut.alt, shortcut.shift), (LogicalKeyboardKey.keyC, true, true, false));
+    expect(tester.takeException(), isNull);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 1));
+  });
+
   macTest('подсказка имени: «Костя?» у собеседника, щелчок — имя', (tester) async {
     final named = <(String, String)>[];
     final actions = MeetingActions(
