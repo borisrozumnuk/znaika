@@ -8,8 +8,10 @@ import 'package:macos_window_utils/macos/ns_window_button_type.dart';
 
 import 'app_globals.dart';
 import 'chat_page.dart';
+import 'llm_provider.dart';
 import 'meeting_chat.dart';
 import 'log.dart';
+import 'meeting_model.dart';
 import 'meeting_view.dart';
 import 'meetings.dart';
 import 'model_manager.dart';
@@ -48,10 +50,8 @@ class _HomePageState extends State<HomePage> {
   bool _hasAnalyzed = false;
 
   /// Почему чат сейчас недоступен (подсказка на кнопке); null — доступен.
-  /// Отвечает модель для заметок — без скачанной ни одной чату нечем отвечать;
-  /// без обработанных встреч — не по чему.
   String? get _chatUnavailable {
-    if (!summaryModels.any((m) => modelManager.isReady(m.package))) {
+    if (!summaryModelChoice.ready) {
       final package = summaryModelChoice.effective.package;
       final state = modelManager.stateOf(package);
       final percent = (state.received * 100 / package.size).floor().clamp(
@@ -137,8 +137,8 @@ class _HomePageState extends State<HomePage> {
     _syncAndReload();
     // Пункт меню «Начать/Остановить запись» меняет название вместе с записью.
     _recording.addListener(_onRecordingChanged);
-    // Кнопка «Чат» доступна, когда скачана модель для заметок.
     modelManager.addListener(_onModelsChanged);
+    summaryModelChoice.addListener(_onModelsChanged);
   }
 
   void _onRecordingChanged() => setState(() {});
@@ -151,8 +151,12 @@ class _HomePageState extends State<HomePage> {
 
   @override
   void dispose() {
+    for (final stop in _notesStops.values) {
+      stop.stop(interrupted: true);
+    }
     _recording.removeListener(_onRecordingChanged);
     modelManager.removeListener(_onModelsChanged);
+    summaryModelChoice.removeListener(_onModelsChanged);
     _recording.dispose();
     _searchController.dispose();
     _searchDebounce?.cancel();
@@ -178,9 +182,9 @@ class _HomePageState extends State<HomePage> {
     await _reload();
   }
 
-  /// Gemma заново пишет заметки по расшифровке — например, после того как собеседники
-  /// получили имена. Заголовок не меняется: его мог задать пользователь.
-  Future<void> _regenerateNotes(Meeting meeting) async {
+  /// модель заново пишет заметки по расшифровке - например, после того как собеседники
+  /// получили имена. заголовок не меняется, его мог задать пользователь
+  Future<void> _regenerateNotes(Meeting meeting, {Object? binding}) async {
     final key = meeting.dir.path;
     if (_notesJobs.containsKey(key)) return;
     var stage = 'Подготовка…';
@@ -191,22 +195,20 @@ class _HomePageState extends State<HomePage> {
     update(NotesProgress(stage));
     final stop = _notesStops[key] = NotesStop();
     try {
-      if (!selftestMode &&
-          !modelManager.isReady(summaryModelChoice.effective.package)) {
-        throw StateError(
-          'Модель для заметок ещё скачивается — попробуйте, когда загрузка закончится.',
-        );
+      final model = binding == null
+          ? MeetingModel.current(summaryModelChoice)
+          : MeetingModel.resume(summaryModelChoice, binding);
+      if (model == null) {
+        await _store.setProcessing(meeting.dir, false);
+        throw unavailableModel;
       }
-      final lines = await meeting.readTranscript();
-      if (lines.isEmpty) throw StateError('В расшифровке нет реплик.');
-      await summarizer.summarize(
-        lines,
-        outFile: meeting.summaryFile,
+      await model.regenerate(
+        _store,
+        meeting,
         onProgress: (s) => update(NotesProgress(stage = s)),
         onText: (text) => update(NotesProgress(stage, text)),
         stop: stop,
       );
-      await _store.notesRegenerated(meeting);
     } on NotesStopped {
       // Остановили кнопкой: прежние заметки и пометка «устарели» остаются.
       logLine('Пересоздание заметок остановлено: ${meeting.dir.path}');
@@ -248,25 +250,19 @@ class _HomePageState extends State<HomePage> {
       final lines = await recorded.transcribe();
       if (lines.isEmpty) {
         title = 'Встреча без речи';
-      } else if (recorded.summarize) {
+      } else if (recorded.summarize && !stop.stopped) {
         await _reload();
         update(NotesProgress(stage = 'Подготовка…'));
-        await waitForSummaryModel((s) => update(NotesProgress(stage = s)));
-        final summary = await summarizer.summarize(
+        title = await generateRecordedNotes(
+          recorded.model,
           lines,
           outFile: File('$key/summary.md'),
+          savedSummary: await recorded.readSavedSummary?.call(),
           onProgress: (s) => update(NotesProgress(stage = s)),
           onText: (text) => update(NotesProgress(stage, text)),
+          onTitleError: (error) => logLine('Заголовок не получился: $error'),
           stop: stop,
         );
-        if (summary.isNotEmpty) {
-          update(NotesProgress('Придумываю заголовок…', summary));
-          try {
-            title = await summarizer.makeTitle(summary);
-          } catch (e) {
-            logLine('Заголовок не получился: $e');
-          }
-        }
       }
     } on NotesStopped {
       logLine('Заметки к новой встрече остановлены: $key');
@@ -301,10 +297,21 @@ class _HomePageState extends State<HomePage> {
     for (final meeting in await _store.unfinished()) {
       if (!mounted) return;
       logLine('Продолжаю обработку встречи: ${meeting.dir.path}');
-      await _processRecording(
+      final pending = await _store.pendingProcessing(meeting.dir);
+      if (!mounted) return;
+      if (pending == null) continue;
+      if (pending.operation == ProcessingOperation.regenerate) {
+        await _regenerateNotes(meeting, binding: pending.binding);
+        continue;
+      }
+      final summarize = pending.operation == ProcessingOperation.summarize;
+      final model = summarize ? MeetingModel.resume(summaryModelChoice, pending.binding) : null;
+      await summaryModelChoice.keepDownloadFor(model?.local, () => _processRecording(
         RecordedMeeting(
           dir: meeting.dir,
-          summarize: true,
+          summarize: summarize,
+          model: model,
+          readSavedSummary: meeting.readSummary,
           transcribe: () async {
             if (await meeting.transcriptFile.exists()) {
               return meeting.readTranscript();
@@ -317,7 +324,7 @@ class _HomePageState extends State<HomePage> {
           },
         ),
         open: false,
-      );
+      ));
     }
   }
 
@@ -437,13 +444,25 @@ class _HomePageState extends State<HomePage> {
         ),
       );
 
+  void _stopNotes(Meeting meeting) {
+    _notesStops[meeting.dir.path]?.stop();
+    try {
+      _store.clearProcessingSync(meeting.dir);
+    } on FileSystemException {
+      unawaited(_showError(
+        'Не удалось сохранить отмену',
+        'Обработка остановлена, но после перезапуска может возобновиться. Не закрывайте приложение до завершения расшифровки.',
+      ));
+    }
+  }
+
   MeetingActions _actionsFor(Meeting meeting) => MeetingActions(
     rename: (title) => _rename(meeting, title),
     renameSpeaker: (from, to) => _renameSpeaker(meeting, from, to),
     regenerateNotes: _notesJobs.containsKey(meeting.dir.path)
         ? null
         : () => _regenerateNotes(meeting),
-    stopNotes: () => _notesStops[meeting.dir.path]?.stop(),
+    stopNotes: () => _stopNotes(meeting),
     export: () => _export(meeting),
     saveAudio: () => _saveAudio(meeting),
     copyNotes: () => _copyNotes(meeting),
@@ -627,7 +646,11 @@ class _HomePageState extends State<HomePage> {
       final delay = int.tryParse(Platform.environment['ZNAIKA_ASK_DELAY'] ?? '') ?? 0;
       await Future<void>.delayed(Duration(seconds: delay));
       final history = <ChatTurn>[];
+      MeetingModel? previousModel;
       for (final question in ask.split('|')) {
+        final model = MeetingModel.current(summaryModelChoice);
+        if (previousModel != null && !previousModel.sameChatProvider(model)) history.clear();
+        previousModel = model;
         final watch = Stopwatch()..start();
         final sources = await findChatSources(
           _store,
@@ -642,9 +665,10 @@ class _HomePageState extends State<HomePage> {
             'SELFTEST [${i + 1}] ${s.meeting.title} (${s.lines.length} реплик)',
           );
         }
-        final answer = await summarizer.answer(
+        final answer = await model.provider().complete(
           chatPrompt(question, sources, history, DateTime.now()),
           system: chatSystem,
+          task: LlmTask.chat,
         );
         stdout.writeln(
           'SELFTEST ответ за ${watch.elapsedMilliseconds} мс:\n$answer\n',
@@ -848,8 +872,7 @@ class _HomePageState extends State<HomePage> {
   }
 }
 
-/// «Gemma 4 E4B 💻» рядом с кнопками окна: какая модель пишет заметки; иконка
-/// ноутбука — модель встроенная, работает на этом Mac (подробности — в подсказке).
+/// название модели и значок локального или внешнего режима рядом с кнопками окна
 /// Положение кнопок окна спрашиваем у macOS: оно зависит от стиля заголовка окна.
 class _SummaryModelLabel extends StatefulWidget {
   const _SummaryModelLabel();
@@ -898,16 +921,21 @@ class _SummaryModelLabelState extends State<_SummaryModelLabel> {
       child: ListenableBuilder(
         listenable: Listenable.merge([summaryModelChoice, modelManager]),
         builder: (context, _) =>
-            _label(context, typography, summaryModelChoice.effective.name),
+            _label(context, typography, summaryModelChoice.name),
       ),
     );
   }
 
   Widget _label(BuildContext context, MacosTypography typography, String name) {
+    final profile = summaryModelChoice.external;
     return MacosTooltip(
-      message:
-          '$name пишет заметки прямо на этом Mac — встроенная модель, без интернета '
-          'и облака. Щёлкните, чтобы выбрать другую.',
+      message: summaryModelChoice.unsaved
+          ? 'Не удалось сохранить выбор модели. Нажмите, чтобы повторить сохранение'
+          : profile == null
+          ? '$name пишет заметки и отвечает в чате на этом Mac без интернета. '
+              'Нажмите, чтобы сменить модель'
+          : '$name - внешняя модель. Текст для заметок, заголовков и чата '
+              'получает ${Uri.parse(profile.url).host}. Нажмите, чтобы сменить модель',
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
         child: GestureDetector(
@@ -919,16 +947,22 @@ class _SummaryModelLabelState extends State<_SummaryModelLabel> {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                name,
-                style: typography.subheadline.copyWith(
-                  fontWeight: FontWeight.w600,
-                  color: secondaryLabel(context),
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 110),
+                child: Text(
+                  name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: typography.subheadline.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: secondaryLabel(context),
+                  ),
                 ),
               ),
               const SizedBox(width: Gap.tiny),
               MacosIcon(
-                CupertinoIcons.device_laptop,
+                summaryModelChoice.unsaved ? CupertinoIcons.exclamationmark_triangle :
+                    profile == null ? CupertinoIcons.device_laptop : CupertinoIcons.globe,
                 size: 13,
                 color: tertiaryLabel(context),
               ),

@@ -52,6 +52,8 @@ class Meeting {
   }
 }
 
+enum ProcessingOperation { transcribe, summarize, regenerate }
+
 /// Встречи: папки в recordings (основное хранилище) и их индекс в SQLite.
 ///
 /// Папка — источник правды: звук, расшифровка, выжимка и meeting.json лежат в ней.
@@ -69,16 +71,13 @@ class MeetingStore {
     final stamp = startedAt.toIso8601String().replaceAll(':', '-').split('.').first;
     final dir = Directory('${recordingsDir.path}/$stamp');
     await dir.create(recursive: true);
-    await _writeMeta(dir, {'startedAt': startedAt.toIso8601String()});
+    _writeMetaSync(dir, {'startedAt': startedAt.toIso8601String()});
     return dir;
   }
 
   /// Дописывает заголовок и длительность после окончания встречи — в meeting.json и в базу.
   Future<void> finish(Directory dir, {required String title, double? durationSeconds}) async {
-    final meta = await _readMeta(dir) ?? {};
-    meta['title'] = title;
-    if (durationSeconds != null) meta['durationSeconds'] = durationSeconds;
-    await _writeMeta(dir, meta);
+    _updateMetaSync(dir, {'title': title, 'durationSeconds': ?durationSeconds});
     final meeting = await _fromDisk(dir);
     if (meeting != null) {
       await _upsert(meeting);
@@ -104,22 +103,55 @@ class MeetingStore {
       final text = await meeting.summaryFile.readAsString();
       await meeting.summaryFile.writeAsString(renameSpeakerInSummary(text, from, name));
       // Замена не склоняет имя и не согласует род — заметки лучше написать заново.
-      await _updateMeta(meeting.dir, {'notesOutdated': true});
+      _updateMetaSync(meeting.dir, {'notesOutdated': true});
     }
     await _index(meeting);
   }
 
   /// Заметки пересозданы (summary.md уже записан): снять пометку и обновить поиск.
   Future<void> notesRegenerated(Meeting meeting) async {
-    await _updateMeta(meeting.dir, {'notesOutdated': null});
+    _updateMetaSync(meeting.dir, {'notesOutdated': null});
     await _index(meeting);
   }
 
   /// Пометка «встреча ещё обрабатывается»: ставится после «Стоп», снимается, когда
   /// обработка закончена (или остановлена, или не удалась). Осталась при запуске —
   /// приложение закрыли посреди обработки, её надо продолжить.
-  Future<void> setProcessing(Directory dir, bool processing) =>
-      _updateMeta(dir, {'processing': processing ? true : null});
+  Future<void> setProcessing(
+    Directory dir,
+    bool processing, {
+    Map<String, String>? binding,
+    ProcessingOperation operation = ProcessingOperation.summarize,
+  }) async {
+    if (!processing) {
+      clearProcessingSync(dir);
+      return;
+    }
+    final model = switch (operation) {
+      ProcessingOperation.transcribe => {'operation': 'transcribe'},
+      ProcessingOperation.summarize => binding,
+      ProcessingOperation.regenerate => {...?binding, 'operation': 'regenerate'},
+    };
+    _updateMetaSync(dir, {'processing': true, 'processingModel': model});
+  }
+
+  /// пользователь может закрыть окно сразу после нажатия "Остановить"
+  void clearProcessingSync(Directory dir) =>
+      _updateMetaSync(dir, {'processing': null, 'processingModel': null});
+
+  /// пока обрабатывалась предыдущая встреча, эту могли завершить вручную
+  /// у старых локальных задач есть флаг обработки, но нет привязки
+  Future<({Object? binding, ProcessingOperation operation})?> pendingProcessing(Directory dir) async {
+    final meta = await _readMeta(dir);
+    if (meta == null || meta['processing'] != true) return null;
+    final binding = meta['processingModel'];
+    final operation = switch (binding) {
+      {'operation': 'transcribe'} => ProcessingOperation.transcribe,
+      {'operation': 'regenerate'} => ProcessingOperation.regenerate,
+      _ => ProcessingOperation.summarize,
+    };
+    return (binding: binding, operation: operation);
+  }
 
   /// Встречи, обработку которых прервало закрытие приложения, сначала старые.
   Future<List<Meeting>> unfinished() async => [
@@ -127,11 +159,14 @@ class MeetingStore {
           if ((await _readMeta(meeting.dir))?['processing'] == true) meeting,
       ];
 
-  /// Дописывает поля в meeting.json; null — убрать поле.
-  Future<void> _updateMeta(Directory dir, Map<String, Object?> changes) async {
-    final meta = await _readMeta(dir) ?? {};
+  // между чтением и заменой meeting.json нельзя уступать управление
+  // запоздалая запись заголовка могла бы вернуть уже снятую пометку обработки
+  void _updateMetaSync(Directory dir, Map<String, Object?> changes) {
+    final file = File('${dir.path}/meeting.json');
+    final current = file.existsSync() ? _decodeMeta(file.readAsStringSync()) : null;
+    final meta = current ?? <String, Object?>{};
     changes.forEach((key, value) => value == null ? meta.remove(key) : meta[key] = value);
-    await _writeMeta(dir, meta);
+    _writeMetaSync(dir, meta);
   }
 
   /// Удаляет встречу: папку — через [moveToTrash] (в приложении — в Корзину macOS,
@@ -342,15 +377,23 @@ class MeetingStore {
   Future<Map<String, Object?>?> _readMeta(Directory dir) async {
     final file = File('${dir.path}/meeting.json');
     if (!await file.exists()) return null;
+    return _decodeMeta(await file.readAsString());
+  }
+
+  Map<String, Object?>? _decodeMeta(String text) {
     try {
-      return (jsonDecode(await file.readAsString()) as Map).cast<String, Object?>();
+      return (jsonDecode(text) as Map).cast<String, Object?>();
     } on FormatException {
       return null;
     }
   }
 
-  Future<void> _writeMeta(Directory dir, Map<String, Object?> meta) =>
-      File('${dir.path}/meeting.json').writeAsString(const JsonEncoder.withIndent('  ').convert(meta));
+  void _writeMetaSync(Directory dir, Map<String, Object?> meta) {
+    final path = '${dir.path}/meeting.json';
+    final pending = File('$path.tmp');
+    pending.writeAsStringSync(const JsonEncoder.withIndent('  ').convert(meta));
+    pending.renameSync(path);
+  }
 }
 
 /// Найденная встреча и фрагмент текста; совпадения в нём обрамлены \u0001…\u0002.
