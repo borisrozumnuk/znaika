@@ -15,7 +15,11 @@ PRODUCT_COPYRIGHT = © 2026 Boris Rozumniuk
 
 // Hardened runtime: macOS не даёт подсунуть приложению чужую библиотеку (DYLD_*-переменные,
 // библиотеки других команд) и воспользоваться его разрешениями на микрофон и системный звук.
-ENABLE_HARDENED_RUNTIME = YES
+// Включается в Signing.local.xcconfig вместе с подписью своей командой. По умолчанию выключен:
+// с локальной подписью («-», без команды) и hardened runtime dyld отказывает LiteRT-LM
+// («different Team IDs»), и сборка из исходников без сертификата не запускается. Публичные
+// релизы build_zip.sh --release переподписывает с hardened runtime сам.
+ENABLE_HARDENED_RUNTIME = NO
 // Xcode добавляет в сборки с сертификатом разработчика право на отладку (get-task-allow):
 // с ним любой процесс пользователя может подключиться к приложению отладчиком. В релизе не нужно.
 CODE_SIGN_INJECT_BASE_ENTITLEMENTS[config=Release] = NO
@@ -25,6 +29,7 @@ CODE_SIGN_INJECT_BASE_ENTITLEMENTS[config=Release] = NO
 //   CODE_SIGN_STYLE = Manual
 //   CODE_SIGN_IDENTITY = Apple Development
 //   DEVELOPMENT_TEAM = XXXXXXXXXX
+//   ENABLE_HARDENED_RUNTIME = YES
 // С ней разрешения macOS (микрофон, системный звук) не слетают после каждой пересборки.
 CODE_SIGN_STYLE = Automatic
 #include? "Signing.local.xcconfig"

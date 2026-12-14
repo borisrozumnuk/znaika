@@ -111,7 +111,11 @@
    CODE_SIGN_STYLE = Manual
    CODE_SIGN_IDENTITY = Apple Development
    DEVELOPMENT_TEAM = <ID вашей команды>
+   ENABLE_HARDENED_RUNTIME = YES
    ```
+   Hardened runtime защищает разрешения на микрофон и системный звук от подмены библиотек.
+   Включайте его только вместе со своей командой: с локальной подписью macOS не загрузит
+   библиотеку LiteRT-LM («different Team IDs»).
    ID команды (10 символов) — поле `OU` сертификата:
    `security find-certificate -c "Apple Development" -p | openssl x509 -noout -subject`.
 
