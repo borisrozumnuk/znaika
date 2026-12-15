@@ -157,6 +157,29 @@ void main() {
       await _finish(tester);
     });
 
+    testWidgets('README: настройки, шаблоны заметок — ${mode.name}', skip: !_enabled, variant: TargetPlatformVariant.only(TargetPlatform.macOS), (tester) async {
+      await _pump(tester, const HomePage(), mode);
+      await _settle(tester);
+      // «Настройки…» (⌘,) — пункт меню приложения; вкладка «Шаблоны», шаблон «Ретро».
+      tester
+          .widget<PlatformMenuBar>(find.byType(PlatformMenuBar))
+          .menus
+          .whereType<PlatformMenu>()
+          .expand((menu) => menu.menus)
+          .whereType<PlatformMenuItemGroup>()
+          .expand((group) => group.members)
+          .whereType<PlatformMenuItem>()
+          .firstWhere((item) => item.label == 'Настройки…')
+          .onSelected!();
+      await _settle(tester);
+      await tester.tap(find.text('Шаблоны'));
+      await _settle(tester);
+      await tester.tap(find.text('Ретро'));
+      await _settle(tester);
+      await _shot(tester, 'settings-${mode.name}', mode);
+      await _finish(tester);
+    });
+
     testWidgets('README: первый запуск — ${mode.name}', skip: !_enabled, variant: TargetPlatformVariant.only(TargetPlatform.macOS), (tester) async {
       final models = _FakeModels(
         Directory('${root.path}/models'),
@@ -203,10 +226,13 @@ Future<void> _pump(WidgetTester tester, Widget home, ThemeMode mode, {Size size 
   addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
   await tester.pumpWidget(MacosApp(
     debugShowCheckedModeBanner: false,
-    theme: withEmojiFallback(MacosThemeData.light()),
-    darkTheme: withEmojiFallback(MacosThemeData.dark()),
+    // Как в приложении (main.dart): isMainWindow явно — иначе отмеченный флажок выглядит снятым.
+    theme: withEmojiFallback(MacosThemeData.light(isMainWindow: true)),
+    darkTheme: withEmojiFallback(MacosThemeData.dark(isMainWindow: true)),
     themeMode: mode,
-    home: _Frame(size: size, child: home),
+    // Рамка окна — вокруг навигатора, чтобы на снимок попадали и листы («Настройки…»).
+    builder: (context, child) => _Frame(size: size, child: child!),
+    home: home,
   ));
   await _settle(tester);
 }
