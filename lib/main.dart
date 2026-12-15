@@ -113,8 +113,10 @@ class ZnaikaApp extends StatelessWidget {
     return MacosApp(
       title: 'Znaika',
       // Светлая или тёмная — как в системе; акцентный цвет macos_ui берёт системный.
-      theme: withEmojiFallback(MacosThemeData.light()),
-      darkTheme: withEmojiFallback(MacosThemeData.dark()),
+      // isMainWindow явно: без него macos_ui в светлой теме рисует поверх отмеченного
+      // флажка белую «тень» как у неактивного окна — галочка не видна.
+      theme: withEmojiFallback(MacosThemeData.light(isMainWindow: true)),
+      darkTheme: withEmojiFallback(MacosThemeData.dark(isMainWindow: true)),
       themeMode: ThemeMode.system,
       // Русские подписи стандартных элементов (контекстное меню «Скопировать» и т. п.).
       locale: const Locale('ru'),
