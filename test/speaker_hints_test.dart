@@ -54,4 +54,26 @@ void main() {
     ]);
     expect({for (final h in hints) h.speaker: h.name}, {'Собеседник 1': 'Дима'});
   });
+
+  test('ваше имя: обращения к вам не дают подсказку собеседнику, короткие формы тоже', () {
+    final transcript = [
+      '[00:00] Собеседник 1: Борис, возьмёшь отчёт?',
+      '[00:04] Собеседник 2: Я могу помочь с данными.',
+      '[00:10] Собеседник 1: Боря, а сроки?',
+      '[00:13] Собеседник 2: К пятнице успеем.',
+      '[00:20] Собеседник 2: Олег, что скажешь?',
+      '[00:23] Собеседник 1: Согласен.',
+    ];
+    // Без имени — ошибочная подсказка: следующим после обращения к вам заговорил собеседник.
+    expect({for (final h in suggestSpeakerNames(transcript)) h.speaker: h.name}, {
+      'Собеседник 2': 'Борис',
+      'Собеседник 1': 'Олег',
+    });
+    expect({for (final h in suggestSpeakerNames(transcript, myName: 'Борис')) h.speaker: h.name}, {
+      'Собеседник 1': 'Олег',
+    });
+    expect(isSameFirstName('Боря', 'Борис Петров'), isTrue);
+    expect(isSameFirstName('Олег', 'Борис'), isFalse);
+    expect(isSameFirstName('Олег', null), isFalse);
+  });
 }

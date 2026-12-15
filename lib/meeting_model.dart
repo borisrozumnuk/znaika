@@ -45,6 +45,7 @@ class MeetingModel {
     void Function(String text)? onText,
     NotesStop? stop,
     NoteTemplate template = workMeetingTemplate,
+    String? userName,
   }) async {
     await store.setProcessing(meeting.dir, true, binding: binding, operation: ProcessingOperation.regenerate);
     var interrupted = false;
@@ -62,6 +63,7 @@ class MeetingModel {
         onText: onText,
         stop: stop,
         template: template,
+        userName: userName,
       );
       store.setNoteTemplate(meeting.dir, template.id);
       await store.notesRegenerated(meeting);
@@ -116,6 +118,7 @@ Future<String> generateRecordedNotes(
   String? savedSummary,
   void Function(Object error)? onTitleError,
   NoteTemplate template = workMeetingTemplate,
+  String? userName,
 }) async {
   if (model == null) throw unavailableModel;
   await waitForSummaryModel(model.local, (stage) => onProgress?.call(stage), stop: stop);
@@ -130,6 +133,7 @@ Future<String> generateRecordedNotes(
           onText: onText,
           stop: stop,
           template: template,
+          userName: userName,
         );
   onProgress?.call('Придумываю заголовок…');
   onText?.call(summary);

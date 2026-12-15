@@ -243,6 +243,7 @@ class _HomePageState extends State<HomePage> {
         _store,
         meeting,
         template: noteTemplates.resolve(await meeting.noteTemplateId()),
+        userName: userName.name,
         onProgress: (s) => update(NotesProgress(stage = s)),
         onText: (text) => update(NotesProgress(stage, text)),
         stop: stop,
@@ -301,6 +302,7 @@ class _HomePageState extends State<HomePage> {
           recorded.model,
           lines,
           template: template,
+          userName: userName.name,
           outFile: File('$key/summary.md'),
           savedSummary: await recorded.readSavedSummary?.call(),
           onProgress: (s) => update(NotesProgress(stage = s)),
@@ -750,7 +752,7 @@ class _HomePageState extends State<HomePage> {
         }
         final answer = await model.provider().complete(
           chatPrompt(question, sources, history, DateTime.now()),
-          system: chatSystem,
+          system: chatSystemPrompt(userName.name),
           task: LlmTask.chat,
         );
         stdout.writeln(

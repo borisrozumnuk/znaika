@@ -6,6 +6,7 @@ import 'model_manager.dart';
 import 'note_templates.dart';
 import 'summarizer.dart';
 import 'summary_models.dart';
+import 'user_name.dart';
 
 /// Данные приложения (встречи, модели): ~/Library/Application Support/Znaika
 /// (data_folders.dart, docs/adr/0018).
@@ -37,6 +38,9 @@ final summaryModelChoice = SummaryModelChoice(File('${appSupportDir.path}/settin
 /// Автоэкспорт Markdown встреч в выбранную папку (Настройки…).
 final autoExport = AutoExport(File('${appSupportDir.path}/settings.json'));
 final noteTemplates = NoteTemplates(File('${appSupportDir.path}/settings.json'));
+
+/// «Ваше имя» (Настройки → Основные).
+final userName = UserName(File('${appSupportDir.path}/settings.json'));
 
 /// Модели (GigaAM, Silero VAD, Gemma); скачиваются при первом запуске (ModelManager).
 String get modelsDir => '${appSupportDir.path}/models';

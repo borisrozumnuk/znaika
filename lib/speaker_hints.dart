@@ -29,7 +29,9 @@ const _replyWindow = 30.0;
 final _line = RegExp(r'^\[([\d:]+)\]\s+([^:]+):\s+(.*)$');
 
 /// Подсказки для собеседников с метками «Собеседник N» / «Собеседники».
-List<SpeakerNameHint> suggestSpeakerNames(List<String> transcript) {
+/// [myName] — имя пользователя («Ваше имя» в настройках): обращения по нему и его
+/// коротким формам — к «Я», собеседникам это имя не предлагается.
+List<SpeakerNameHint> suggestSpeakerNames(List<String> transcript, {String? myName}) {
   final lines = [
     for (final raw in transcript)
       if (_line.firstMatch(raw) case final m?) (seconds: _seconds(m[1]!), speaker: m[2]!.trim(), text: m[3]!, raw: raw),
@@ -38,7 +40,10 @@ List<SpeakerNameHint> suggestSpeakerNames(List<String> transcript) {
   final votes = <(String, String), int>{};
   final evidence = <(String, String), String>{};
   for (var i = 0; i < lines.length; i++) {
-    final names = vocatives(lines[i].text);
+    final names = [
+      for (final name in vocatives(lines[i].text))
+        if (!isSameFirstName(name, myName)) name,
+    ];
     if (names.isEmpty) continue;
     // Ответил первый следующий другой говорящий.
     for (var j = i + 1; j < lines.length && lines[j].seconds - lines[i].seconds <= _replyWindow; j++) {
@@ -71,6 +76,19 @@ List<SpeakerNameHint> suggestSpeakerNames(List<String> transcript) {
     hints.add(SpeakerNameHint(speaker, name, count, evidence[(speaker, name)]!));
   }
   return hints;
+}
+
+/// Одно и то же имя в разных формах — по первым трём буквам первого слова: «Борис», «Боря»,
+/// «Борь». Цена: похожее имя («Борислав») тоже совпадёт.
+bool isSameFirstName(String name, String? other) {
+  String stem(String s) {
+    final word = s.trim().split(RegExp(r'\s+')).first.toLowerCase().replaceAll('ё', 'е');
+    return word.length < 3 ? '' : word.substring(0, 3);
+  }
+
+  if (other == null) return false;
+  final a = stem(name);
+  return a.isNotEmpty && a == stem(other);
 }
 
 bool _isAnonymous(String speaker) => speaker == othersLabel || RegExp(r'^Собеседник \d+$').hasMatch(speaker);

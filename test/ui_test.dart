@@ -590,6 +590,24 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   });
 
+  macTest('настройки: «Основные» — ваше имя сохраняется по мере ввода', (tester) async {
+    addTearDown(() => userName.set(''));
+    await pump(
+      tester,
+      MacosWindow(child: SettingsSheet(exportAll: () async => 0, tab: SettingsTab.general)),
+      mode: ThemeMode.light,
+      size: const Size(760, 520),
+    );
+    expect(find.text('Ваше имя'), findsOneWidget);
+    await tester.enterText(find.byType(MacosTextField), '  Анна ');
+    await tester.pump();
+    expect(userName.name, 'Анна');
+    await tester.enterText(find.byType(MacosTextField), '');
+    await tester.pump();
+    expect(userName.name, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
   macTest('настройки: шаблоны заметок — правка и сброс встроенного, свой шаблон', (tester) async {
     addTearDown(() {
       for (final t in noteTemplates.all) {

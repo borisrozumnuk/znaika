@@ -139,7 +139,7 @@ class _ChatPageState extends State<ChatPage> {
       );
       final answer = await provider.complete(
         prompt,
-        system: chatSystem,
+        system: chatSystemPrompt(userName.name),
         task: LlmTask.chat,
         stop: stop,
         onText: (text) {

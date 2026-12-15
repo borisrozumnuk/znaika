@@ -10,14 +10,15 @@ import 'note_templates_panel.dart';
 import 'platform_files.dart';
 import 'summary_models.dart';
 import 'ui.dart';
+import 'user_name.dart';
 
 /// Вкладки настроек — в порядке их показа.
-enum SettingsTab { models, export, templates }
+enum SettingsTab { general, models, export, templates }
 
-/// «Настройки…» (⌘,): вкладки «Модели» (модель для заметок), «Экспорт» (автоэкспорт Markdown)
-/// и «Шаблоны» (шаблоны заметок).
+/// «Настройки…» (⌘,): вкладки «Основные» (ваше имя), «Модели» (модель для заметок),
+/// «Экспорт» (автоэкспорт Markdown) и «Шаблоны» (шаблоны заметок).
 /// [tab] — открыть на этой вкладке (щелчок по модели у кнопок окна — «Модели»); null — на той,
-/// где были в прошлый раз за этот запуск, в первый раз — «Модели».
+/// где были в прошлый раз за этот запуск, в первый раз — «Основные».
 class SettingsSheet extends StatefulWidget {
   const SettingsSheet({super.key, required this.exportAll, this.tab, this.newTemplate = false});
 
@@ -27,7 +28,7 @@ class SettingsSheet extends StatefulWidget {
   final bool newTemplate;
 
   /// Последняя открытая вкладка — на время работы приложения.
-  static SettingsTab _lastTab = SettingsTab.models;
+  static SettingsTab _lastTab = SettingsTab.general;
 
   /// Выгрузить в папку автоэкспорта все встречи; сколько выгружено.
   final Future<int> Function() exportAll;
@@ -39,8 +40,12 @@ class SettingsSheet extends StatefulWidget {
 class _SettingsSheetState extends State<SettingsSheet> {
   /// Итог «Выгрузить все встречи» или ошибка выбора папки.
   String? _status;
+
+  /// Имя не сохранилось (ошибка записи settings.json).
+  String? _nameError;
   bool _exporting = false;
   late final _template = TextEditingController(text: autoExport.template);
+  late final _userName = TextEditingController(text: userName.name ?? '');
   late final MacosTabController _tabs =
       MacosTabController(
         length: SettingsTab.values.length,
@@ -64,6 +69,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
   @override
   void dispose() {
     _template.dispose();
+    _userName.dispose();
     _tabs.dispose();
     super.dispose();
   }
@@ -129,12 +135,14 @@ class _SettingsSheetState extends State<SettingsSheet> {
                   controller: _tabs,
                   padding: EdgeInsets.zero,
                   tabs: const [
+                    MacosTab(label: 'Основные'),
                     MacosTab(label: 'Модели'),
                     MacosTab(label: 'Экспорт'),
                     MacosTab(label: 'Шаблоны'),
                   ],
                   children: [
                     for (final tab in [
+                      _generalTab(context),
                       const SummaryModelsPanel(),
                       _exportTab(context),
                       NoteTemplatesPanel(createNew: widget.newTemplate),
@@ -157,6 +165,49 @@ class _SettingsSheetState extends State<SettingsSheet> {
         ),
       ),
     );
+  }
+
+  /// Вкладка «Основные»: ваше имя — сохраняется по мере ввода.
+  Widget _generalTab(BuildContext context) {
+    final typography = MacosTheme.of(context).typography;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SectionHeader('Ваше имя'),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: SizedBox(
+            width: 320,
+            child: MacosTextField(
+              controller: _userName,
+              placeholder: 'Например, Анна',
+              maxLength: maxUserNameLength,
+              onChanged: _saveUserName,
+            ),
+          ),
+        ),
+        const SizedBox(height: Gap.tiny),
+        Text(
+          'Помогает понять, когда в разговоре обращаются к вам: задачи, которые '
+          'вам поручили по имени, попадут в заметки как ваши, а собеседникам не будет '
+          'предложено ваше имя. В расшифровке ваши реплики по-прежнему подписаны «Я».',
+          style: typography.body.copyWith(color: secondaryLabel(context)),
+        ),
+        if (_nameError case final error?) ...[
+          const SizedBox(height: Gap.small),
+          Callout(text: error, kind: CalloutKind.warning),
+        ],
+      ],
+    );
+  }
+
+  void _saveUserName(String name) {
+    try {
+      userName.set(name);
+      if (_nameError != null) setState(() => _nameError = null);
+    } on FileSystemException catch (e) {
+      setState(() => _nameError = 'Не удалось сохранить имя: ${e.message}');
+    }
   }
 
   /// Вкладка «Экспорт»: папка автоэкспорта, шаблон имени файла, выгрузка всех встреч.

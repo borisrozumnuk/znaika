@@ -44,6 +44,16 @@ const _system = '''Ты помощник, который делает замет
 - Сохраняй точные цифры, даты, сроки, названия и термины.
 - После утверждения ставь таймкод из расшифровки в формате [мм:сс].''';
 
+/// Правила заметок; с именем пользователя («Ваше имя» в настройках) модель понимает,
+/// что обращения по этому имени — к «Я».
+String notesSystem(String? userName) {
+  final name = userName?.trim() ?? '';
+  if (name.isEmpty) return _system;
+  return '''$_system
+- Пользователя («Я») зовут $name. Обращения в разговоре по этому имени и его коротким
+  формам — обращения к «Я»: его задачи и реплики подписывай «Я», а не именем.''';
+}
+
 // Выжимка делается в два прохода, как у Foresight: маленькая модель в одном
 // запросе на всё теряет задачи собеседников и открытые вопросы. Первый проход — разделы
 // шаблона заметок, второй — задачи и открытые вопросы, если шаблон их ищет (docs/adr/0017).
@@ -309,14 +319,16 @@ Future<String> writeMeetingNotes(
   void Function(String text)? onText,
   NotesStop? stop,
   NoteTemplate template = workMeetingTemplate,
+  String? userName,
 }) async {
   if (stop?.stopped ?? false) throw const NotesStopped();
   if (!template.usable) throw const LlmException('В шаблоне заметок нет ни одного раздела.');
+  final system = notesSystem(userName);
   if (provider is LocalLlmProvider) {
     return provider.summarize(lines,
-        outFile: outFile, onProgress: onProgress, onText: onText, stop: stop, template: template);
+        outFile: outFile, onProgress: onProgress, onText: onText, stop: stop, template: template, system: system);
   }
-  Future<String> ask(String prompt) => provider.complete(prompt, system: _system, task: LlmTask.notes, stop: stop);
+  Future<String> ask(String prompt) => provider.complete(prompt, system: system, task: LlmTask.notes, stop: stop);
 
   onProgress?.call('Пишу заметки…');
   String raw;
@@ -430,6 +442,7 @@ class LocalLlmProvider implements LlmProvider {
     void Function(String text)? onText,
     NotesStop? stop,
     NoteTemplate template = workMeetingTemplate,
+    String system = _system,
   }) => _engine.summarize(
     lines,
     file: file,
@@ -438,6 +451,7 @@ class LocalLlmProvider implements LlmProvider {
     onText: onText,
     stop: stop,
     template: template,
+    system: system,
   );
 
   @override
@@ -688,6 +702,7 @@ class Summarizer {
     void Function(String textSoFar)? onText,
     NotesStop? stop,
     NoteTemplate template = workMeetingTemplate,
+    String system = _system,
   }) {
     if (_jobs > 0) onProgress?.call('Жду, пока Gemma допишет другие заметки…');
     return _exclusive(() async {
@@ -700,6 +715,7 @@ class Summarizer {
           onText: onText,
           stop: stop,
           template: template,
+          system: system,
         );
       } finally {
         await _locked(() async => _backToGpu());
@@ -714,6 +730,7 @@ class Summarizer {
     void Function(String textSoFar)? onText,
     NotesStop? stop,
     required NoteTemplate template,
+    required String system,
   }) async {
     onProgress?.call('Загрузка модели…');
     // Подсчёт токенов — тоже модель: между запросами её мог занять чат.
@@ -722,7 +739,7 @@ class Summarizer {
     if (chunks.length == 1) {
       source = _transcriptSource(chunks.single);
     } else {
-      Future<String> ask(String prompt) => _ask(prompt, onProgress: onProgress, stop: stop);
+      Future<String> ask(String prompt) => _ask(prompt, system: system, onProgress: onProgress, stop: stop);
       var parts = await _summarizeChunks(chunks, ask, onProgress);
       // Очень длинная встреча: заметки частей сами не помещаются в запрос — сжимаем их группами.
       while (parts.length > 1 &&
@@ -747,6 +764,7 @@ class Summarizer {
       onProgress?.call(stage);
       final answer = await _ask(
         prompt,
+        system: system,
         onProgress: onProgress,
         onText: (text) => onText?.call([...done, text].join('\n\n')),
         stop: stop,

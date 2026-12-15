@@ -271,7 +271,7 @@ class _MeetingViewState extends State<MeetingView> {
               final outdated = snapshot.data?[2] == true;
               final templateId = snapshot.data?[3] as String?;
               final speakers = speakersOf(transcript);
-              final hints = {for (final h in suggestSpeakerNames(transcript)) h.speaker: h};
+              final hints = {for (final h in suggestSpeakerNames(transcript, myName: userName.name)) h.speaker: h};
               final subtitle = [
                 formatMeetingTime(meeting.startedAt),
                 if (meeting.durationSeconds != null)
