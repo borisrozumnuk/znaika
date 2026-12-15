@@ -9,7 +9,10 @@ import 'ui.dart';
 /// разделы, флажок задач, «Использовать по умолчанию», «Сбросить изменения» или «Удалить».
 /// Правки сохраняются сразу (docs/adr/0017).
 class NoteTemplatesPanel extends StatefulWidget {
-  const NoteTemplatesPanel({super.key});
+  const NoteTemplatesPanel({super.key, this.createNew = false});
+
+  /// Открыть сразу с новым шаблоном («Добавить шаблон…» в списке шаблонов встречи).
+  final bool createNew;
 
   @override
   State<NoteTemplatesPanel> createState() => _NoteTemplatesPanelState();
@@ -21,6 +24,7 @@ class _NoteTemplatesPanelState extends State<NoteTemplatesPanel> {
   /// Поля разделов выбранного шаблона — пересоздаются при выборе другого шаблона и сбросе.
   final _fields = <_SectionFields>[];
   final _name = TextEditingController();
+  final _nameFocus = FocusNode();
   String? _fieldsFor;
 
   NoteTemplate get _selected => noteTemplates.byId(_selectedId) ?? noteTemplates.defaultTemplate;
@@ -29,7 +33,30 @@ class _NoteTemplatesPanelState extends State<NoteTemplatesPanel> {
   void dispose() {
     _disposeFields();
     _name.dispose();
+    _nameFocus.dispose();
+    // Новый шаблон без правок не сохраняется. После кадра: сейчас дерево виджетов
+    // разбирается, и подписчики (список шаблонов встречи) обновиться не могут.
+    Future.microtask(noteTemplates.discardDraft);
     super.dispose();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    // После первого кадра: создание шаблона оповещает подписчиков, во время сборки нельзя.
+    if (widget.createNew) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _newTemplate();
+      });
+    }
+  }
+
+  /// Новый пустой шаблон — выбран, курсор в названии; сохранится при первой правке.
+  void _newTemplate() {
+    setState(() => _selectedId = noteTemplates.create().id);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _nameFocus.requestFocus();
+    });
   }
 
   void _disposeFields() {
@@ -48,7 +75,11 @@ class _NoteTemplatesPanelState extends State<NoteTemplatesPanel> {
     _fieldsFor = template.id;
   }
 
-  void _select(NoteTemplate template) => setState(() => _selectedId = template.id);
+  /// Выбрать шаблон; несохранённый черновик (новый без правок) при этом исчезает.
+  void _select(NoteTemplate template) {
+    if (template.id != _selectedId && noteTemplates.isDraft(_selected)) noteTemplates.discardDraft();
+    setState(() => _selectedId = template.id);
+  }
 
   /// Сохраняет разделы из полей в выбранный шаблон.
   void _save({bool? findTasks, String? name}) {
@@ -183,7 +214,7 @@ class _NoteTemplatesPanelState extends State<NoteTemplatesPanel> {
           child: PushButton(
             controlSize: ControlSize.regular,
             secondary: true,
-            onPressed: () => _select(noteTemplates.create()),
+            onPressed: _newTemplate,
             child: const Text('Новый шаблон'),
           ),
         ),
@@ -214,7 +245,7 @@ class _NoteTemplatesPanelState extends State<NoteTemplatesPanel> {
         PushButton(
           controlSize: ControlSize.regular,
           secondary: true,
-          onPressed: () => _select(noteTemplates.create()),
+          onPressed: _newTemplate,
           child: const Text('Новый шаблон'),
         ),
       ],
@@ -235,6 +266,7 @@ class _NoteTemplatesPanelState extends State<NoteTemplatesPanel> {
         else
           MacosTextField(
             controller: _name,
+            focusNode: _nameFocus,
             placeholder: 'Название шаблона',
             onChanged: (name) => _save(name: name.trim().isEmpty ? template.name : name.trim()),
           ),

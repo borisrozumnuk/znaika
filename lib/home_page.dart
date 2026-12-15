@@ -179,6 +179,14 @@ class _HomePageState extends State<HomePage> {
         builder: (_) => SettingsSheet(exportAll: _exportAll, tab: tab),
       );
 
+  /// «Добавить шаблон…» в списке шаблонов встречи: настройки с новым шаблоном.
+  /// Шаблон встречи при этом не меняется.
+  void _addTemplate() => showMacosSheet<void>(
+        context: context,
+        barrierDismissible: true,
+        builder: (_) => SettingsSheet(exportAll: _exportAll, tab: SettingsTab.templates, newTemplate: true),
+      );
+
   /// «Выгрузить все встречи» в папку автоэкспорта; сколько выгружено.
   Future<int> _exportAll() async {
     var count = 0;
@@ -507,6 +515,7 @@ class _HomePageState extends State<HomePage> {
     regenerateNotes: _notesJobs.containsKey(meeting.dir.path)
         ? null
         : () => _regenerateNotes(meeting),
+    addTemplate: _addTemplate,
     chooseTemplate: _notesJobs.containsKey(meeting.dir.path)
         ? null
         : (template) async {
@@ -926,6 +935,7 @@ class _HomePageState extends State<HomePage> {
             recording: _recording,
             controller: _recorder,
             onRecorded: _processRecording,
+            onAddTemplate: _addTemplate,
           ),
           // Тоже не пересоздаётся: переписка остаётся, пока смотришь встречи.
           ChatPage(onOpenMeeting: _open),

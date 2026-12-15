@@ -68,7 +68,11 @@ class RecorderPage extends StatefulWidget {
     required this.recording,
     required this.onRecorded,
     this.controller,
+    this.onAddTemplate,
   });
+
+  /// «Добавить шаблон…» в списке шаблонов — настройки с новым шаблоном.
+  final VoidCallback? onAddTemplate;
 
   final RecorderController? controller;
 
@@ -801,6 +805,7 @@ class _RecorderPageState extends State<RecorderPage> {
         const SizedBox(height: Gap.small),
         NoteTemplatePicker(
           selectedId: _templateId,
+          onAddTemplate: widget.onAddTemplate,
           onChanged: _busy
               ? null
               : (template) {

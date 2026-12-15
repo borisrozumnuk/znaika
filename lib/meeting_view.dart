@@ -20,6 +20,7 @@ class MeetingActions {
     required this.renameSpeaker,
     this.regenerateNotes,
     this.chooseTemplate,
+    this.addTemplate,
     this.stopNotes,
     required this.export,
     required this.copyNotes,
@@ -38,6 +39,9 @@ class MeetingActions {
 
   /// Сменить шаблон заметок встречи — заметки сразу пересоздаются им; null во время генерации.
   final void Function(NoteTemplate template)? chooseTemplate;
+
+  /// «Добавить шаблон…» — настройки с новым шаблоном; null — пункта нет.
+  final VoidCallback? addTemplate;
 
   /// Остановить пересоздание заметок: прежние остаются.
   final VoidCallback? stopNotes;
@@ -336,6 +340,7 @@ class _MeetingViewState extends State<MeetingView> {
                     NoteTemplatePicker(
                       selectedId: templateId,
                       onChanged: progress == null ? actions.chooseTemplate : null,
+                      onAddTemplate: actions.addTemplate,
                     ),
                     const SizedBox(height: Gap.small),
                   ],
@@ -922,11 +927,31 @@ class _TimeLinkState extends State<_TimeLink> {
 
 /// «Шаблон: Рабочая встреча ▾» над заметками и на экране записи. [selectedId] — шаблон
 /// встречи (null, удалённый или пустой — шаблон по умолчанию); [onChanged] null — неактивна.
+/// После разделителя — «Добавить шаблон…» ([onAddTemplate]): выбранный шаблон он не меняет.
 class NoteTemplatePicker extends StatelessWidget {
-  const NoteTemplatePicker({super.key, required this.selectedId, required this.onChanged});
+  const NoteTemplatePicker({super.key, required this.selectedId, required this.onChanged, this.onAddTemplate});
 
   final String? selectedId;
   final void Function(NoteTemplate template)? onChanged;
+  final VoidCallback? onAddTemplate;
+
+  /// Ширина самой длинной подписи пункта меню — шрифтом темы, как у пунктов macos_ui (13).
+  static double _widestLabel(BuildContext context, List<String> labels) {
+    final style = MacosTheme.of(context).typography.body.copyWith(fontSize: 13);
+    return labels
+        .map((label) => (TextPainter(
+              text: TextSpan(text: label, style: style),
+              textDirection: TextDirection.ltr,
+              textScaler: MediaQuery.textScalerOf(context),
+            )..layout())
+                .width)
+        .fold(0.0, (a, b) => a > b ? a : b)
+        .floorToDouble();
+  }
+
+  /// Значения пунктов меню, которые не шаблоны.
+  static const _separator = '\u0000separator';
+  static const _add = '\u0000add';
 
   @override
   Widget build(BuildContext context) {
@@ -945,11 +970,26 @@ class NoteTemplatePicker extends StatelessWidget {
               onChanged: onChanged == null
                   ? null
                   : (id) {
+                      if (id == _add) return onAddTemplate?.call();
                       if (noteTemplates.byId(id) case final t? when id != selected.id) onChanged(t);
                     },
               items: [
                 for (final t in noteTemplates.all)
                   if (t.usable || t.id == selected.id) MacosPopupMenuItem(value: t.id, child: Text(t.name)),
+                if (onAddTemplate != null) ...[
+                  // В macos_ui нет разделителя меню — неактивный пункт с линией. Пункт меню шириной
+                  // по содержимому и не растягивается: линия — по самому длинному пункту.
+                  MacosPopupMenuItem(
+                    value: _separator,
+                    enabled: false,
+                    child: Container(
+                      height: 1,
+                      width: _widestLabel(context, [for (final t in noteTemplates.all) t.name, 'Добавить шаблон…']),
+                      color: MacosTheme.of(context).dividerColor,
+                    ),
+                  ),
+                  const MacosPopupMenuItem(value: _add, child: Text('Добавить шаблон…')),
+                ],
               ],
             ),
           ],

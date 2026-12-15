@@ -90,6 +90,28 @@ void main() {
     expect(NoteTemplates(settings).all.where((t) => !t.builtin), isEmpty);
   });
 
+  test('новый шаблон — черновик: без правок не сохраняется и исчезает; первая правка сохраняет', () {
+    final templates = NoteTemplates(settings);
+    final draft = templates.create();
+    expect(templates.isDraft(draft), isTrue);
+    expect(templates.all.last.id, draft.id);
+    expect(settings.existsSync(), isFalse);
+
+    // Та же «правка» без изменений — всё ещё черновик.
+    templates.update(draft.copyWith(name: draft.name));
+    expect(templates.isDraft(draft), isTrue);
+    templates.discardDraft();
+    expect(templates.byId(draft.id), isNull);
+
+    // Второй «Новый шаблон» заменяет прежний черновик.
+    final first = templates.create();
+    final second = templates.create();
+    expect(templates.byId(first.id), isNull);
+    templates.update(second.copyWith(name: 'Планирование'));
+    expect(templates.isDraft(second), isFalse);
+    expect(NoteTemplates(settings).all.last.name, 'Планирование');
+  });
+
   test('разделы: пустые названия пропускаются, повторы и «Задачи» при флажке — тоже, «#» убирается', () {
     const template = NoteTemplate(
       id: 'x',

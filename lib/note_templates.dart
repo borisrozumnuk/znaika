@@ -201,11 +201,18 @@ class NoteTemplates extends ChangeNotifier {
     );
   }
 
-  /// Встроенные (с правками пользователя), затем свои — в порядке создания.
+  /// Новый шаблон, который ещё не правили: виден в списке, но не сохраняется.
+  NoteTemplate? _draft;
+
+  /// Встроенные (с правками пользователя), затем свои — в порядке создания; черновик — последним.
   List<NoteTemplate> get all => [
     for (final t in builtinNoteTemplates) _changed[t.id] ?? t,
     ..._custom,
+    ?_draft,
   ];
+
+  /// Шаблон — несохранённый черновик (новый, без правок).
+  bool isDraft(NoteTemplate template) => template.id == _draft?.id;
 
   NoteTemplate? byId(String? id) => all.where((t) => t.id == id).firstOrNull;
 
@@ -232,6 +239,11 @@ class NoteTemplates extends ChangeNotifier {
       final original = builtinNoteTemplates.firstWhere((t) => t.id == template.id);
       final kept = template.copyWith(name: original.name);
       kept.sameContent(original) ? _changed.remove(template.id) : _changed[template.id] = kept;
+    } else if (_draft case final draft? when draft.id == template.id) {
+      // Первая правка нового шаблона — теперь он обычный, сохраняется.
+      if (template.name == draft.name && template.sameContent(draft)) return;
+      _draft = null;
+      _custom.add(template);
     } else {
       final i = _custom.indexWhere((t) => t.id == template.id);
       if (i < 0) return;
@@ -246,8 +258,10 @@ class NoteTemplates extends ChangeNotifier {
     if (_changed.remove(template.id) != null) _saveAndNotify();
   }
 
-  /// Новый свой шаблон — пустой.
+  /// Новый свой шаблон — пустой черновик: сохранится при первой правке ([update]),
+  /// без правок исчезнет ([discardDraft]). Прежний несохранённый черновик заменяется.
   NoteTemplate create() {
+    _draft = null;
     final names = all.map((t) => t.name).toSet();
     var name = 'Новый шаблон';
     for (var n = 2; names.contains(name); n++) {
@@ -259,14 +273,22 @@ class NoteTemplates extends ChangeNotifier {
       sections: const [],
       findTasks: false,
     );
-    _custom.add(template);
-    _saveAndNotify();
+    _draft = template;
+    notifyListeners();
     return template;
+  }
+
+  /// Убрать несохранённый черновик — выбрали другой шаблон или закрыли настройки.
+  void discardDraft() {
+    if (_draft == null) return;
+    _draft = null;
+    notifyListeners();
   }
 
   /// Удаляет свой шаблон; если он был по умолчанию — по умолчанию «Рабочая встреча».
   void delete(NoteTemplate template) {
     if (template.builtin) return;
+    if (isDraft(template)) return discardDraft();
     _custom.removeWhere((t) => t.id == template.id);
     if (_defaultId == template.id) _defaultId = workMeetingTemplate.id;
     _saveAndNotify();

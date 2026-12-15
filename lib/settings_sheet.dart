@@ -19,9 +19,12 @@ enum SettingsTab { models, export, templates }
 /// [tab] — открыть на этой вкладке (щелчок по модели у кнопок окна — «Модели»); null — на той,
 /// где были в прошлый раз за этот запуск, в первый раз — «Модели».
 class SettingsSheet extends StatefulWidget {
-  const SettingsSheet({super.key, required this.exportAll, this.tab});
+  const SettingsSheet({super.key, required this.exportAll, this.tab, this.newTemplate = false});
 
   final SettingsTab? tab;
+
+  /// На вкладке «Шаблоны» сразу новый шаблон («Добавить шаблон…» у шаблона встречи).
+  final bool newTemplate;
 
   /// Последняя открытая вкладка — на время работы приложения.
   static SettingsTab _lastTab = SettingsTab.models;
@@ -134,7 +137,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
                     for (final tab in [
                       const SummaryModelsPanel(),
                       _exportTab(context),
-                      const NoteTemplatesPanel(),
+                      NoteTemplatesPanel(createNew: widget.newTemplate),
                     ])
                       _TabPage(child: tab),
                   ],

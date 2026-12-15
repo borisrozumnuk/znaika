@@ -541,6 +541,55 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   });
 
+  macTest('шаблон встречи: «Добавить шаблон…» под разделителем; новый без правок не сохраняется', (tester) async {
+    var added = 0;
+    final chosen = <String>[];
+    await pump(
+      tester,
+      MacosWindow(
+        child: MeetingView(
+          meeting: meeting,
+          actions: MeetingActions(
+            rename: (_) async {},
+            renameSpeaker: (_, _) async {},
+            chooseTemplate: (t) => chosen.add(t.name),
+            addTemplate: () => added++,
+            export: () {},
+            copyNotes: () {},
+            delete: () {},
+          ),
+        ),
+      ),
+      mode: ThemeMode.light,
+      size: const Size(1280, 800),
+    );
+    await tester.tap(find.text('Рабочая встреча'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Добавить шаблон…'));
+    await tester.pumpAndSettle();
+    expect(added, 1);
+    expect(chosen, isEmpty);
+    expect(find.text('Рабочая встреча'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 5));
+
+    // Настройки с новым шаблоном: курсор в названии; закрыли без правок — шаблона нет.
+    await tester.pumpWidget(const SizedBox());
+    await pump(
+      tester,
+      MacosWindow(child: SettingsSheet(exportAll: () async => 0, tab: SettingsTab.templates, newTemplate: true)),
+      mode: ThemeMode.light,
+      size: const Size(1280, 800),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byWidgetPredicate((w) => w is MacosTextField && w.controller?.text == 'Новый шаблон'), findsOneWidget);
+    expect(noteTemplates.all.where((t) => !t.builtin).length, 1);
+    await tester.pumpWidget(const SizedBox());
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    expect(noteTemplates.all.where((t) => !t.builtin), isEmpty);
+    expect(tester.takeException(), isNull);
+    await tester.pump(const Duration(seconds: 1));
+  });
+
   macTest('настройки: шаблоны заметок — правка и сброс встроенного, свой шаблон', (tester) async {
     addTearDown(() {
       for (final t in noteTemplates.all) {
