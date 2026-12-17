@@ -18,6 +18,7 @@ import 'package:znaika/meetings.dart';
 import 'package:znaika/summarizer.dart';
 import 'package:znaika/model_manager.dart';
 import 'package:znaika/model_manifest.dart';
+import 'package:znaika/recorder_controller.dart';
 import 'package:znaika/recorder_page.dart';
 import 'package:znaika/setup_page.dart';
 import 'package:znaika/transcriber.dart';
@@ -308,12 +309,12 @@ void main() {
     late Future<void> processing;
     await tester.runAsync(() async {
       await meetingStore.setProcessing(dir, true, binding: model.binding);
-      processing = recorder.onRecorded(RecordedMeeting(
+      processing = recorder.controller.onRecorded(RecordedMeeting(
         dir: dir,
         model: model,
         summarize: true,
         transcribe: () => transcript.future,
-      ));
+      ), open: true);
     });
     final cancel = find.widgetWithText(PushButton, 'Остановить');
     await waitUntil(tester, () => cancel.evaluate().isNotEmpty);

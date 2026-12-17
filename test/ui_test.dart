@@ -18,6 +18,7 @@ import 'package:znaika/meetings.dart';
 import 'package:znaika/note_templates.dart';
 import 'package:znaika/model_manager.dart';
 import 'package:znaika/model_manifest.dart';
+import 'package:znaika/recorder_controller.dart';
 import 'package:znaika/recorder_page.dart';
 import 'package:znaika/settings_sheet.dart';
 import 'package:znaika/setup_page.dart';
@@ -608,6 +609,58 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  for (final (size, mode) in const [(Size(640, 440), ThemeMode.light), (Size(1280, 800), ThemeMode.dark)]) {
+    macTest('иконка в строке меню переключается до закрытия настроек, ${size.width}', (tester) async {
+      addTearDown(() => menuBarSetting.set(false));
+      await pump(
+        tester,
+        MacosWindow(child: SettingsSheet(exportAll: () async => 0, tab: SettingsTab.general)),
+        mode: mode,
+        size: size,
+      );
+      final checkbox = find.byType(MacosCheckbox);
+      final label = find.text('Показывать Znaika в строке меню');
+      expect(tester.widget<MacosCheckbox>(checkbox).value, isFalse);
+      await tester.tap(checkbox);
+      await tester.pump();
+      expect(menuBarSetting.enabled, isTrue);
+      expect(tester.widget<MacosCheckbox>(checkbox).value, isTrue);
+      await tester.tap(label);
+      await tester.pump();
+      expect(menuBarSetting.enabled, isFalse);
+      expect(tester.widget<MacosCheckbox>(checkbox).value, isFalse);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  macTest('ошибка сохранения иконки в строке меню оставляет флажок снятым до повторной попытки', (tester) async {
+    addTearDown(() => menuBarSetting.set(false));
+    await pump(
+      tester,
+      MacosWindow(child: SettingsSheet(exportAll: () async => 0, tab: SettingsTab.general)),
+      mode: ThemeMode.light,
+      size: const Size(640, 440),
+    );
+    final checkbox = find.byType(MacosCheckbox);
+    final settings = File('${root.path}/settings.json');
+    final backup = settings.existsSync() ? settings.renameSync('${settings.path}.bak') : null;
+    final blocked = Directory(settings.path)..createSync();
+    try {
+      await tester.tap(checkbox);
+      await tester.pump();
+      expect(menuBarSetting.enabled, isFalse);
+      expect(tester.widget<MacosCheckbox>(checkbox).value, isFalse);
+      expect(find.textContaining('Не удалось сохранить настройку'), findsOneWidget);
+    } finally {
+      blocked.deleteSync();
+      backup?.renameSync(settings.path);
+    }
+    await tester.tap(checkbox);
+    await tester.pump();
+    expect(menuBarSetting.enabled, isTrue);
+    expect(find.textContaining('Не удалось сохранить настройку'), findsNothing);
+  });
+
   macTest('настройки: шаблоны заметок — правка и сброс встроенного, свой шаблон', (tester) async {
     addTearDown(() {
       for (final t in noteTemplates.all) {
@@ -941,7 +994,7 @@ void main() {
     await pump(
       tester,
       MacosWindow(
-        child: RecorderPage(store: meetingStore, recording: ValueNotifier(false), onRecorded: (_) async {}),
+        child: RecorderPage(controller: RecorderController(store: meetingStore, onRecorded: (_, {required open}) async {})),
       ),
       mode: ThemeMode.light,
       size: const Size(1280, 800),
@@ -967,7 +1020,7 @@ void main() {
     await pump(
       tester,
       MacosWindow(
-        child: RecorderPage(store: meetingStore, recording: ValueNotifier(false), onRecorded: (_) async {}),
+        child: RecorderPage(controller: RecorderController(store: meetingStore, onRecorded: (_, {required open}) async {})),
       ),
       mode: ThemeMode.light,
       size: const Size(760, 520),

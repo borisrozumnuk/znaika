@@ -8,15 +8,18 @@ import 'package:macos_window_utils/macos/ns_window_button_type.dart';
 
 import 'app_globals.dart';
 import 'chat_page.dart';
+import 'live_transcriber.dart';
 import 'llm_provider.dart';
 import 'meeting_chat.dart';
 import 'log.dart';
 import 'meeting_model.dart';
 import 'meeting_view.dart';
 import 'meetings.dart';
+import 'menu_bar.dart';
 import 'model_manager.dart';
 import 'model_manifest.dart';
 import 'platform_files.dart';
+import 'recorder_controller.dart';
 import 'recorder_page.dart';
 import 'settings_sheet.dart';
 import 'speaker_emoji.dart';
@@ -26,7 +29,10 @@ import 'ui.dart';
 
 /// Окно приложения: слева — боковая панель со встречами, справа — запись или выбранная встреча.
 class HomePage extends StatefulWidget {
-  const HomePage({super.key});
+  const HomePage({super.key, this.startLive = LiveTranscriber.start, this.now = DateTime.now});
+
+  final Future<LiveTranscriber> Function(String) startLive;
+  final DateTime Function() now;
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -34,10 +40,12 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   MeetingStore get _store => meetingStore;
-  final _recording = ValueNotifier(false);
-
-  /// Начать/остановить запись из строки меню.
-  final _recorder = RecorderController();
+  late final _recorder = RecorderController(
+    store: _store,
+    onRecorded: _processRecording,
+    startLive: widget.startLive,
+    now: widget.now,
+  );
   List<Meeting> _meetings = [];
 
   /// Выбранная встреча; null — экран записи или чат ([_chat]).
@@ -126,6 +134,19 @@ class _HomePageState extends State<HomePage> {
   /// Кнопка «Остановить» для этих заметок.
   final _notesStops = <String, NotesStop>{};
 
+  RecordingMenuBar? _menuBar;
+  bool _firstEnable = !menuBarSetting.enabled;
+
+  void _updateMenuBar() {
+    if (menuBarSetting.enabled) {
+      _menuBar ??= RecordingMenuBar(_recorder, requestPermission: _firstEnable);
+      _firstEnable = false;
+    } else {
+      _menuBar?.dispose();
+      _menuBar = null;
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -136,28 +157,26 @@ class _HomePageState extends State<HomePage> {
     );
     _syncAndReload();
     // Пункт меню «Начать/Остановить запись» меняет название вместе с записью.
-    _recording.addListener(_onRecordingChanged);
+    _recorder.addListener(_onRecordingChanged);
+    menuBarSetting.addListener(_updateMenuBar);
+    _updateMenuBar();
     modelManager.addListener(_onModelsChanged);
     summaryModelChoice.addListener(_onModelsChanged);
   }
 
   void _onRecordingChanged() => setState(() {});
 
-  /// «Начать/Остановить запись» из меню «Встреча».
-  Future<void> _toggleRecording() async {
-    if (!_recording.value) _showRecorder();
-    await _recorder.toggle();
-  }
-
   @override
   void dispose() {
     for (final stop in _notesStops.values) {
       stop.stop(interrupted: true);
     }
-    _recording.removeListener(_onRecordingChanged);
+    _recorder.removeListener(_onRecordingChanged);
+    menuBarSetting.removeListener(_updateMenuBar);
+    _menuBar?.dispose();
     modelManager.removeListener(_onModelsChanged);
     summaryModelChoice.removeListener(_onModelsChanged);
-    _recording.dispose();
+    _recorder.dispose();
     _searchController.dispose();
     _searchDebounce?.cancel();
     _renameRequests.dispose();
@@ -538,6 +557,13 @@ class _HomePageState extends State<HomePage> {
 
   /// Строка меню macOS: меню приложения, «Встреча» с горячими клавишами, «Окно».
   List<PlatformMenuItem> _menus() {
+    final revision = _recorder.revision;
+    void start() {
+      if (!_recorder.canStart || revision != _recorder.revision) return;
+      _showRecorder();
+      _recorder.start(revision: revision);
+    }
+
     final selected = _selected;
     VoidCallback? forSelected(void Function(Meeting m) action) =>
         selected == null ? null : () => action(selected);
@@ -604,8 +630,12 @@ class _HomePageState extends State<HomePage> {
                 onSelected: _showRecorder,
               ),
               PlatformMenuItem(
-                label: _recording.value ? 'Остановить запись' : 'Начать запись',
-                onSelected: _toggleRecording,
+                label: _recorder.recording ? 'Остановить запись' : 'Начать запись',
+                onSelected: _recorder.canStart
+                    ? start
+                    : _recorder.canStop
+                    ? () => _recorder.stop(revision: revision)
+                    : null,
               ),
             ],
           ),
@@ -790,6 +820,7 @@ class _HomePageState extends State<HomePage> {
     if (!mounted) return;
     setState(() {
       _meetings = meetings;
+      if (open != null) _chat = false;
       final target = open ?? _selected?.dir.path;
       // Выбранная встреча могла обновиться (например, получила заголовок).
       _selected = target == null
@@ -823,6 +854,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _windowContent(BuildContext context) {
+    final recording = _recorder.recording;
     return MacosWindow(
       sidebar: Sidebar(
         minWidth: 220,
@@ -844,19 +876,12 @@ class _HomePageState extends State<HomePage> {
               Row(
                 children: [
                   Expanded(
-                    child: ValueListenableBuilder(
-                      valueListenable: _recording,
-                      builder: (context, recording, _) => _SidebarRow(
-                        icon: recording
-                            ? CupertinoIcons.circle_fill
-                            : CupertinoIcons.mic,
-                        iconColor: recording
-                            ? MacosColors.systemRedColor.resolveFrom(context)
-                            : null,
-                        title: recording ? 'Идёт запись' : 'Новая запись',
-                        selected: _selected == null && !_chatShown,
-                        onTap: _showRecorder,
-                      ),
+                    child: _SidebarRow(
+                      icon: recording ? CupertinoIcons.circle_fill : CupertinoIcons.mic,
+                      iconColor: recording ? MacosColors.systemRedColor.resolveFrom(context) : null,
+                      title: recording ? 'Идёт запись' : 'Новая запись',
+                      selected: _selected == null && !_chatShown,
+                      onTap: _showRecorder,
                     ),
                   ),
                   const SizedBox(width: Gap.tiny),
@@ -933,10 +958,7 @@ class _HomePageState extends State<HomePage> {
         index: _selected != null ? 2 : (_chatShown ? 1 : 0),
         children: [
           RecorderPage(
-            store: _store,
-            recording: _recording,
             controller: _recorder,
-            onRecorded: _processRecording,
             onAddTemplate: _addTemplate,
           ),
           // Тоже не пересоздаётся: переписка остаётся, пока смотришь встречи.

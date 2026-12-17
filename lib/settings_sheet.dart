@@ -15,10 +15,8 @@ import 'user_name.dart';
 /// Вкладки настроек — в порядке их показа.
 enum SettingsTab { general, models, export, templates }
 
-/// «Настройки…» (⌘,): вкладки «Основные» (ваше имя), «Модели» (модель для заметок),
-/// «Экспорт» (автоэкспорт Markdown) и «Шаблоны» (шаблоны заметок).
-/// [tab] — открыть на этой вкладке (щелчок по модели у кнопок окна — «Модели»); null — на той,
-/// где были в прошлый раз за этот запуск, в первый раз — «Основные».
+/// настройки открываются на вкладке [tab] или на последней выбранной за этот запуск
+/// при первом открытии без [tab] показываем "Основные"
 class SettingsSheet extends StatefulWidget {
   const SettingsSheet({super.key, required this.exportAll, this.tab, this.newTemplate = false});
 
@@ -43,6 +41,7 @@ class _SettingsSheetState extends State<SettingsSheet> {
 
   /// Имя не сохранилось (ошибка записи settings.json).
   String? _nameError;
+  String? _menuBarError;
   bool _exporting = false;
   late final _template = TextEditingController(text: autoExport.template);
   late final _userName = TextEditingController(text: userName.name ?? '');
@@ -167,12 +166,31 @@ class _SettingsSheetState extends State<SettingsSheet> {
     );
   }
 
-  /// Вкладка «Основные»: ваше имя — сохраняется по мере ввода.
+  /// изменения на вкладке "Основные" сохраняются сразу
   Widget _generalTab(BuildContext context) {
     final typography = MacosTheme.of(context).typography;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        MergeSemantics(
+          child: Row(
+            children: [
+              MacosCheckbox(value: menuBarSetting.enabled, onChanged: _saveMenuBar),
+              const SizedBox(width: Gap.related),
+              Flexible(
+                child: GestureDetector(
+                  onTap: () => _saveMenuBar(!menuBarSetting.enabled),
+                  child: Text('Показывать Znaika в строке меню', style: typography.body),
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (_menuBarError case final error?) ...[
+          const SizedBox(height: Gap.small),
+          Callout(text: error, kind: CalloutKind.warning),
+        ],
+        const SizedBox(height: Gap.group),
         const SectionHeader('Ваше имя'),
         Align(
           alignment: Alignment.centerLeft,
@@ -199,6 +217,15 @@ class _SettingsSheetState extends State<SettingsSheet> {
         ],
       ],
     );
+  }
+
+  void _saveMenuBar(bool value) {
+    try {
+      menuBarSetting.set(value);
+      setState(() => _menuBarError = null);
+    } on FileSystemException {
+      setState(() => _menuBarError = 'Не удалось сохранить настройку. Проверьте доступ к файлу settings.json');
+    }
   }
 
   void _saveUserName(String name) {

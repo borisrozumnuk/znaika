@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 
 class MainFlutterWindow: NSWindow {
   private let player = MeetingAudioPlayer()
+  private let recordingMenuBar = RecordingMenuBar()
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -17,6 +18,7 @@ class MainFlutterWindow: NSWindow {
     RegisterGeneratedPlugins(registry: flutterViewController)
     registerFilesChannel(messenger: flutterViewController.engine.binaryMessenger)
     player.register(messenger: flutterViewController.engine.binaryMessenger)
+    recordingMenuBar.register(messenger: flutterViewController.engine.binaryMessenger)
     // `znaika/system`:
     // - `physicalMemory` — объём памяти Mac в байтах (по нему выбирается рекомендованная
     //   модель для заметок);

@@ -1,0 +1,558 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:meet_capture/meet_capture.dart';
+
+import 'app_globals.dart';
+import 'echo_filter.dart';
+import 'live_transcriber.dart';
+import 'log.dart';
+import 'meeting_model.dart';
+import 'meetings.dart';
+import 'transcriber.dart';
+
+/// Записанная встреча, которую осталось обработать: дорасшифровать, написать заметки
+/// и заголовок. Обрабатывается в фоне — экран записи сразу готов к следующей встрече.
+class RecordedMeeting {
+  const RecordedMeeting({
+    required this.dir,
+    required this.transcribe,
+    required this.summarize,
+    required this.model,
+    this.readSavedSummary,
+  });
+
+  /// null при возобновлении, если прежний профиль недоступен
+  final MeetingModel? model;
+  final Future<String?> Function()? readSavedSummary;
+
+  final Directory dir;
+
+  /// Дорасшифровать (остаток на лету или, если она не поднялась, файлы целиком),
+  /// сохранить transcript.md и вернуть реплики «[мм:сс] Кто: текст».
+  final Future<List<String>> Function() transcribe;
+
+  /// Писать ли заметки и заголовок (самопроверка без ZNAIKA_FULL — нет).
+  final bool summarize;
+}
+
+/// Демо-состояние экрана записи для скриншотов README (test/readme_screenshots_test.dart):
+/// идёт запись столько-то, уже распознанные реплики и черновик звучащей фразы.
+/// В приложении не используется.
+@visibleForTesting
+({Duration elapsed, String micDevice, List<Utterance> lines, PartialUtterance? partial, CaptureLevels levels})?
+debugRecorderDemo;
+
+enum RecorderStatus { idle, recording, paused }
+
+class RecorderResult {
+  const RecorderResult._({this.skipped = false, this.error});
+
+  final bool skipped;
+  final String? error;
+}
+
+/// оповещает об изменении доступных команд, независимо от звука и часов
+class RecorderController extends ChangeNotifier {
+  RecorderController({
+    required this.store,
+    required this.onRecorded,
+    this.startLive = LiveTranscriber.start,
+    this.now = DateTime.now,
+  }) {
+    if (debugRecorderDemo case final demo?) {
+      final session = _current = _Recording(Directory(''))
+        ..started = CaptureStarted(micDevice: demo.micDevice)
+        ..levels = demo.levels
+        ..systemHeard = true
+        ..lines.addAll(demo.lines);
+      if (demo.partial case final p?) session.partials[p.channel] = p;
+      _elapsed.value = demo.elapsed;
+      _status = RecorderStatus.recording;
+    }
+  }
+
+  final MeetingStore store;
+  final Future<void> Function(RecordedMeeting meeting, {required bool open}) onRecorded;
+  final Future<LiveTranscriber> Function(String) startLive;
+  final DateTime Function() now;
+
+  RecorderStatus _status = RecorderStatus.idle;
+  RecorderStatus get status => _status;
+  bool get recording => status != RecorderStatus.idle;
+  bool get paused => status == RecorderStatus.paused;
+  RecorderStatus? _beforeCommand;
+  bool get busy => _beforeCommand != null;
+  bool get finishing => busy && !recording && _beforeCommand != RecorderStatus.idle;
+  bool _disposed = false;
+  int _revision = 0;
+
+  /// зафиксировать при построении кнопки или меню и передать при нажатии
+  int get revision => _revision;
+  String? _error;
+  String? get error => _error;
+
+  bool get canStart => !_disposed && !busy && !recording;
+  bool get canPause => canStop && !paused;
+  bool get canResume => canStop && paused;
+  bool get canStop => !_disposed && !busy && recording;
+
+  void _changed() {
+    _revision++;
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<RecorderResult> _run(bool enabled, int? revision, Future<void> Function() action) async {
+    if (!enabled || revision != null && revision != _revision) {
+      return const RecorderResult._(skipped: true);
+    }
+    _beforeCommand = status;
+    _error = null;
+    _changed();
+    try {
+      await action();
+      return const RecorderResult._();
+    } catch (e) {
+      logLine('ошибка управления записью: $e');
+      _error = switch (e) {
+        PlatformException(message: final message?) when message.isNotEmpty => message,
+        _CaptureLost() => e.toString(),
+        FileSystemException() => 'не удалось сохранить встречу. проверьте доступ к папке и свободное место на диске',
+        _ => 'не удалось выполнить команду записи. попробуйте еще раз',
+      };
+      return RecorderResult._(error: _error);
+    } finally {
+      _beforeCommand = null;
+      _changed();
+    }
+  }
+
+  _Recording? _current;
+  String? get micDevice => _current?.started?.micDevice;
+  CaptureLevels get levels => _current?.levels ?? const CaptureLevels();
+  bool get micSpoke => _current?.micSpoke ?? false;
+  bool get systemHeard => _current?.systemHeard ?? false;
+  List<Utterance> get lines => _current?.lines ?? const [];
+  Map<String, PartialUtterance> get partials => _current?.partials ?? const {};
+  String nameOf(String label) => _current?.names[label] ?? label;
+
+  void nameSpeaker(String shown, String name) {
+    final session = _current;
+    if (session == null) return;
+    for (final label in {for (final u in lines) u.speaker}) {
+      if (label != meLabel && nameOf(label) == shown) session.names[label] = name;
+    }
+    _updateScreen();
+  }
+
+  String? _templateId;
+  String? get templateId => _templateId;
+
+  void selectTemplate(String id) {
+    if (busy) return;
+    try {
+      if (_current case final session?) store.setNoteTemplate(session.dir, id);
+      _templateId = id;
+    } on FileSystemException catch (e) {
+      logLine('не удалось сохранить шаблон заметок: $e');
+      _error = 'не удалось сохранить шаблон заметок. проверьте доступ к папке встречи и свободное место на диске';
+    }
+    _updateScreen();
+  }
+
+  Future<RecorderResult> start({String? templateId, int? revision}) => _run(canStart, revision, () async {
+    final selected = templateId ?? _templateId;
+    final dir = await store.create(now());
+    final session = _current = _Recording(dir);
+    try {
+      await session.listen(
+        startLive,
+        onSpeech: () {
+          if (_current == session && !paused) keepRecording();
+        },
+        update: _updateScreen,
+      );
+      if (_disposed) return;
+      final channels = Platform.environment['ZNAIKA_CHANNELS'];
+      session.started = await MeetCapture.start(
+        outDir: dir.path,
+        system: channels == null || channels == 'system',
+        mic: channels == null || channels == 'mic',
+        streamAudio: session.live != null,
+      );
+      if (_disposed) return;
+      if (selected != null) store.setNoteTemplate(dir, selected);
+      _templateId = selected;
+      session.watchLevels(_updateScreen);
+      _startedAt = _lastSpeechAt = now();
+      _pausedTotal = Duration.zero;
+      _clock = Timer.periodic(const Duration(seconds: 1), (_) => _tick());
+      _status = RecorderStatus.recording;
+    } finally {
+      if (!recording) {
+        _current = null;
+        await session.discard();
+      }
+    }
+  });
+
+  final _elapsed = ValueNotifier(Duration.zero);
+  ValueListenable<Duration> get elapsed => _elapsed;
+  late DateTime _startedAt;
+  late DateTime _pausedAt;
+  Duration _pausedTotal = Duration.zero;
+  Timer? _clock;
+
+  // изображение уровней и расшифровка нужны только экрану записи
+  final _screen = ValueNotifier(0);
+  Listenable get screen => _screen;
+  void _updateScreen() {
+    if (!_disposed) _screen.value++;
+  }
+
+  final _warnings = StreamController<void>.broadcast();
+  Stream<void> get silenceWarnings => _warnings.stream;
+  static final silenceLimit = Duration(
+    seconds: int.tryParse(Platform.environment['ZNAIKA_SILENCE_LIMIT'] ?? '') ?? 600,
+  );
+  late DateTime _lastSpeechAt;
+  DateTime? _autoStopAt;
+  Duration? get silenceRemaining => _autoStopAt?.difference(now());
+
+  void keepRecording() {
+    _lastSpeechAt = now();
+    _autoStopAt = null;
+    _updateScreen();
+  }
+
+  void _tick() {
+    _updateScreen();
+    if (paused) return;
+    final time = now();
+    _elapsed.value = time.difference(_startedAt) - _pausedTotal;
+    if (busy || _current?.ready != true || time.difference(_lastSpeechAt) < silenceLimit) return;
+    if (_autoStopAt == null) {
+      _autoStopAt = time.add(const Duration(minutes: 1));
+      _warnings.add(null);
+    } else if (!time.isBefore(_autoStopAt!)) {
+      logLine('Запись остановлена: тишина ${silenceLimit.inSeconds} с');
+      unawaited(stop());
+    }
+  }
+
+  Future<RecorderResult> pause({int? revision}) => _run(canPause, revision, () async {
+    if (!await MeetCapture.pause()) return _lostSession();
+    _current?.live?.pause();
+    _current?.partials.clear();
+    _autoStopAt = null;
+    _pausedAt = now();
+    _status = RecorderStatus.paused;
+    if (!_disposed) _elapsed.value = _pausedAt.difference(_startedAt) - _pausedTotal;
+  });
+
+  Future<RecorderResult> resume({int? revision}) => _run(canResume, revision, () async {
+    if (!await MeetCapture.resume()) return _lostSession();
+    _pausedTotal += now().difference(_pausedAt);
+    keepRecording();
+    _status = RecorderStatus.recording;
+  });
+
+  Future<void> _lostSession() async {
+    final session = _detach();
+    await session.cancel();
+    throw const _CaptureLost();
+  }
+
+  _Recording _detach() {
+    final session = _current!;
+    _current = null;
+    _clock?.cancel();
+    _status = RecorderStatus.idle;
+    _templateId = null;
+    _autoStopAt = null;
+    _changed();
+    if (!_disposed) _elapsed.value = Duration.zero;
+    return session;
+  }
+
+  Future<RecorderResult> stop({bool open = true, int? revision, bool summarize = true}) =>
+      _run(canStop, revision, () async {
+        final session = _current!;
+        final model = MeetingModel.current(summaryModelChoice);
+        // передача заканчивается раньше обработки, защита модели нужна до самого конца
+        final handedOff = Completer<void>();
+        session.processing = summaryModelChoice
+            .keepDownloadFor(model.local, () async {
+              final stopped = await MeetCapture.stop();
+              _detach();
+              try {
+                await session.finish(store, stopped, model, summarize);
+                final processing = onRecorded(
+                  RecordedMeeting(dir: session.dir, transcribe: session.transcribe, model: model, summarize: summarize),
+                  open: open,
+                );
+                handedOff.complete();
+                await processing;
+              } finally {
+                await session.cancel();
+              }
+            })
+            .catchError((Object error, StackTrace stack) {
+              if (!handedOff.isCompleted) {
+                handedOff.completeError(error, stack);
+              } else {
+                logLine('Не удалось завершить обработку встречи: $error');
+              }
+            });
+        await handedOff.future;
+      });
+
+  Future<int> selftest(int seconds, {String? pauseInterval}) async {
+    final result = await start();
+    if (result.skipped || result.error != null) {
+      stdout.writeln('SELFTEST start error: ${result.error ?? "запуск пропущен"}');
+      return 1;
+    }
+    final session = _current!;
+    stdout.writeln('SELFTEST mic=${session.started?.micDevice} bluetooth=${session.started?.micIsBluetooth}');
+    // ZNAIKA_SELFTEST_PAUSE=5-10 - пауза с 5-й по 10-ю секунду записи
+    final interval = RegExp(r'^(\d+)-(\d+)$').firstMatch(pauseInterval ?? '');
+    final commands = <Future<RecorderResult>>[];
+    if (interval != null) {
+      void schedule(int at, Future<RecorderResult> Function() action) {
+        if (at >= seconds) return;
+        commands.add(
+          Future.delayed(Duration(seconds: at), () async {
+            if (_current != session) return const RecorderResult._(skipped: true);
+            return action();
+          }),
+        );
+      }
+
+      schedule(int.parse(interval[1]!), pause);
+      schedule(int.parse(interval[2]!), resume);
+    }
+    final started = DateTime.now();
+    final live = session.live?.utterances.listen((u) {
+      final at = DateTime.now().difference(started).inMilliseconds / 1000;
+      stdout.writeln('SELFTEST live +${at.toStringAsFixed(1)}s (конец фразы ${u.end.toStringAsFixed(1)}s) ${u.line}');
+    });
+    final partials = session.live?.partials.listen((p) {
+      final at = DateTime.now().difference(started).inMilliseconds / 1000;
+      stdout.writeln('SELFTEST partial +${at.toStringAsFixed(1)}s ${p.channel}: ${p.text.isEmpty ? '(снят)' : p.text}');
+    });
+    await Future<void>.delayed(Duration(seconds: seconds));
+    final full = Platform.environment['ZNAIKA_FULL'] == '1';
+    final results = [
+      ...await Future.wait(commands),
+      // автоостановка могла уже передать эту встречу на обработку
+      if (session.processing == null && _current == session) await stop(summarize: full),
+    ];
+    await session.processing;
+    await live?.cancel();
+    await partials?.cancel();
+    for (final result in results) {
+      if (result.skipped || result.error != null) {
+        stdout.writeln('SELFTEST error: ${result.error ?? "команда пропущена"}');
+        return 1;
+      }
+    }
+    if (session.processing == null || _error != null) {
+      stdout.writeln('SELFTEST error: ${_error ?? "встреча не передана на обработку"}');
+      return 1;
+    }
+    if (full) {
+      stdout.writeln('SELFTEST meeting.json ${await File('${session.dir.path}/meeting.json').readAsString()}');
+    }
+    for (final f in session.files) {
+      stdout.writeln(
+        'SELFTEST file ${f.channel} ${f.seconds.toStringAsFixed(1)}s peak=${f.peak.toStringAsFixed(3)} ${f.path}',
+      );
+    }
+    if (session.transcript case final t?) {
+      stdout.writeln(
+        'SELFTEST transcript ${t.audioSeconds.toStringAsFixed(1)}s audio in ${t.elapsed.inMilliseconds} ms',
+      );
+      for (final u in t.utterances) {
+        stdout.writeln('SELFTEST ${u.line}');
+      }
+    }
+    return 0;
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _clock?.cancel();
+    _current?.cancel();
+    _warnings.close();
+    _screen.dispose();
+    _elapsed.dispose();
+    super.dispose();
+  }
+}
+
+class _Recording {
+  _Recording(this.dir);
+
+  final Directory dir;
+  CaptureStarted? started;
+  LiveTranscriber? live;
+
+  bool ready = false;
+  CaptureLevels levels = const CaptureLevels();
+  bool systemHeard = false;
+  bool micSpoke = false;
+  final lines = <Utterance>[];
+  final partials = <String, PartialUtterance>{};
+  final _subscriptions = <StreamSubscription<Object?>>[];
+
+  Future<void> listen(
+    Future<LiveTranscriber> Function(String) startLive, {
+    required VoidCallback onSpeech,
+    required VoidCallback update,
+  }) async {
+    final LiveTranscriber recognizer;
+    try {
+      recognizer = live = await startLive(modelsDir);
+    } catch (e) {
+      stderr.writeln('Расшифровка на лету недоступна: $e');
+      return;
+    }
+    recognizer.ready.then<void>(
+      (_) => ready = true,
+      onError: (Object e) {
+        stderr.writeln('Расшифровка на лету недоступна: $e');
+        cancelLive();
+      },
+    );
+    _subscriptions.add(
+      recognizer.utterances.listen((u) {
+        if (u.speaker == meLabel) micSpoke = true;
+        var i = lines.length;
+        while (i > 0 && lines[i - 1].start > u.start) {
+          i--;
+        }
+        lines.insert(i, u);
+        onSpeech();
+        update();
+      }),
+    );
+    _subscriptions.add(
+      recognizer.partials.listen((p) {
+        if (p.text.isEmpty) {
+          partials.remove(p.channel);
+        } else {
+          partials[p.channel] = p;
+          onSpeech();
+        }
+        update();
+      }),
+    );
+    // после сбоя распознавания продолжаем читать звук, иначе он копится в плагине до остановки
+    _audio = MeetCapture.audio.listen((chunk) => live?.feed(chunk.channel, chunk.samples));
+  }
+
+  StreamSubscription<AudioChunk>? _audio;
+  StreamSubscription<CaptureLevels>? _levels;
+
+  void watchLevels(VoidCallback update) {
+    _levels = MeetCapture.levels.listen((value) {
+      levels = value;
+      if ((value.system ?? -120) > -120) systemHeard = true;
+      update();
+    });
+  }
+
+  Future<void> _unsubscribe() async {
+    final subscriptions = _subscriptions.toList();
+    _subscriptions.clear();
+    await Future.wait(subscriptions.map((s) => s.cancel()));
+  }
+
+  Future<void> cancelLive() async {
+    final recognizer = live;
+    live = null;
+    await _unsubscribe();
+    recognizer?.cancel();
+  }
+
+  final names = <String, String>{};
+  List<CapturedFile> files = [];
+  Future<void>? processing;
+  double duration = 0;
+  Transcript? transcript;
+
+  Future<void> finish(MeetingStore store, CaptureStopped stopped, MeetingModel model, bool summarize) async {
+    await _audio?.cancel();
+    await _levels?.cancel();
+    await _unsubscribe();
+    files = stopped.files;
+    for (final chunk in stopped.tail) {
+      live?.feed(chunk.channel, chunk.samples);
+    }
+    for (final file in files) {
+      if (file.seconds > duration) duration = file.seconds;
+      for (final change in file.rateChanges) {
+        logLine('Запись ${file.channel}: частота устройства сменилась, $change');
+      }
+    }
+    await store.finish(dir, title: 'Новая встреча', durationSeconds: duration > 0 ? duration : null);
+    await store.setProcessing(
+      dir,
+      true,
+      operation: summarize ? ProcessingOperation.summarize : ProcessingOperation.transcribe,
+      binding: summarize ? model.binding : null,
+    );
+  }
+
+  Future<List<String>> transcribe() async {
+    if (live case final recognizer?) {
+      final watch = Stopwatch()..start();
+      try {
+        final lines = await recognizer.finish(names: names);
+        live = null;
+        transcript = Transcript(lines, duration, watch.elapsed);
+        await saveTranscript(dir.path, transcript!);
+      } catch (e) {
+        logLine('Расшифровка на лету не удалась, расшифровываю файлы: $e');
+        transcript = null;
+      }
+    }
+    transcript ??= await transcribeRecording(recordingDir: dir.path, modelsDir: modelsDir);
+    return [for (final u in transcript!.utterances) u.line];
+  }
+
+  // в папке неудавшейся попытки могут остаться WAV, которые sync примет за встречу
+  Future<void> discard() async {
+    try {
+      if (started != null) await MeetCapture.stop();
+    } finally {
+      await cancel();
+    }
+    try {
+      for (final name in ['mic.wav', 'system.wav', 'meeting.json']) {
+        final file = File('${dir.path}/$name');
+        if (file.existsSync()) file.deleteSync();
+      }
+      if (dir.existsSync()) dir.deleteSync();
+    } on FileSystemException catch (e) {
+      logLine('Не удалось убрать файлы неудачного запуска: $e');
+    }
+  }
+
+  Future<void> cancel() async {
+    await _audio?.cancel();
+    await _levels?.cancel();
+    await cancelLive();
+  }
+}
+
+class _CaptureLost implements Exception {
+  const _CaptureLost();
+
+  @override
+  String toString() => 'Запись прервалась. Начните новую запись.';
+}

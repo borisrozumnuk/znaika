@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'auto_export.dart';
 import 'meetings.dart';
+import 'menu_bar_setting.dart';
 import 'model_manager.dart';
 import 'note_templates.dart';
 import 'summarizer.dart';
@@ -41,6 +42,7 @@ final noteTemplates = NoteTemplates(File('${appSupportDir.path}/settings.json'))
 
 /// «Ваше имя» (Настройки → Основные).
 final userName = UserName(File('${appSupportDir.path}/settings.json'));
+final menuBarSetting = MenuBarSetting(File('${appSupportDir.path}/settings.json'));
 
 /// Модели (GigaAM, Silero VAD, Gemma); скачиваются при первом запуске (ModelManager).
 String get modelsDir => '${appSupportDir.path}/models';
