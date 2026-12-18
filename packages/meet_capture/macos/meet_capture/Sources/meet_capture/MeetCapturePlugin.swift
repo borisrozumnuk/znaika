@@ -78,6 +78,11 @@ public class MeetCapturePlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
             // Пауза — в обоих каналах сразу: они пропускают один и тот же отрезок.
             session?.setPaused(call.method == "pause")
             result(session != nil)
+        case "mute":
+            // Выключить звук одного канала: {"mic": true} или {"system": false}.
+            let args = call.arguments as? [String: Any] ?? [:]
+            session?.setMuted(mic: args["mic"] as? Bool, system: args["system"] as? Bool)
+            result(session != nil)
         default:
             result(FlutterMethodNotImplemented)
         }
@@ -249,6 +254,12 @@ final class CaptureSession {
     func setPaused(_ paused: Bool) {
         micCapture?.setPaused(paused)
         systemCapture?.setPaused(paused)
+    }
+
+    /// nil — канал не трогать.
+    func setMuted(mic: Bool?, system: Bool?) {
+        if let mic { micCapture?.setMuted(mic) }
+        if let system { systemCapture?.setMuted(system) }
     }
 
     func stop() -> [[String: Any]] {

@@ -119,6 +119,11 @@ class MeetCapture {
   /// Продолжить запись после [pause].
   static Future<bool> resume() async => await _channel.invokeMethod<bool>('resume') ?? false;
 
+  /// Выключить или включить звук канала: [mic] — свой микрофон, [system] — собеседников.
+  /// В отличие от [pause] время идёт: на место звука пишется тишина. false — записи нет.
+  static Future<bool> mute({bool? mic, bool? system}) async =>
+      await _channel.invokeMethod<bool>('mute', {'mic': ?mic, 'system': ?system}) ?? false;
+
   static Future<CaptureStopped> stop() async {
     final result = await _channel.invokeMapMethod<String, Object?>('stop') ?? {};
     final files = (result['files'] as List<Object?>? ?? []).cast<Map<Object?, Object?>>();

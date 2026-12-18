@@ -10,6 +10,9 @@ abstract final class PlatformFiles {
   static Future<void> moveToTrash(FileSystemEntity entity) =>
       _channel.invokeMethod<void>('trash', {'path': entity.path});
 
+  /// Показывает файл или папку в Finder.
+  static Future<void> reveal(FileSystemEntity entity) => _channel.invokeMethod<void>('reveal', {'path': entity.path});
+
   /// Стандартная панель «Сохранить»; путь сохранённого файла или null, если отменили.
   static Future<String?> saveText({required String suggestedName, required String text}) =>
       _channel.invokeMethod<String>('saveText', {'name': suggestedName, 'text': text});

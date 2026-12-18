@@ -11,8 +11,14 @@ class MainFlutterWindow: NSWindow {
     let windowFrame = self.frame
     self.contentViewController = flutterViewController
     self.setFrame(windowFrame, display: true)
-    // Уже 556 pt macos_ui прячет боковую панель — окно не даём сузить до этого.
-    self.contentMinSize = NSSize(width: 640, height: 440)
+    // Меньше каркас окна не помещается (docs/spec/redesign.md, «Окно»).
+    self.contentMinSize = NSSize(width: 760, height: 520)
+    // Размер и место окна запоминаются. В первый раз — как на макетах: все колонки
+    // видны (уже 1100 px расшифровка сворачивается, уже 900 — боковая панель).
+    if !self.setFrameUsingName(MainFlutterWindow.frameName) {
+      self.setDefaultFrame()
+    }
+    self.setFrameAutosaveName(MainFlutterWindow.frameName)
 
     RegisterGeneratedPlugins(registry: flutterViewController)
     registerFilesChannel(messenger: flutterViewController.engine.binaryMessenger)
@@ -23,6 +29,11 @@ class MainFlutterWindow: NSWindow {
     // - `showAbout` — стандартное окно «О приложении» с автором и ссылкой на LinkedIn;
     // - `fitHeight(height)` — высота окна под содержимое (экран первого запуска), если
     //   окно такой высоты помещается в рабочую область экрана; иначе размер не меняется.
+    // - `microphoneAccess` — разрешён ли микрофон: "granted", "denied" (запрещён или
+    //   ограничен) или "notDetermined" (ещё не спрашивали). Сам доступ не запрашивает.
+    // - `contextMenu(items, x, y)` — системное контекстное меню в точке окна (x, y — точки
+    //   Flutter от левого верхнего угла). items — [{label, enabled}] или {separator: true};
+    //   возвращает номер выбранного пункта или nil, если меню закрыли.
     FlutterMethodChannel(name: "znaika/system", binaryMessenger: flutterViewController.engine.binaryMessenger)
       .setMethodCallHandler { [weak self] call, result in
         switch call.method {
@@ -31,6 +42,18 @@ class MainFlutterWindow: NSWindow {
         case "showAbout":
           MainFlutterWindow.showAbout()
           result(nil)
+        case "microphoneAccess":
+          switch AVCaptureDevice.authorizationStatus(for: .audio) {
+          case .authorized: result("granted")
+          case .notDetermined: result("notDetermined")
+          default: result("denied")
+          }
+        case "contextMenu":
+          guard let self, let args = call.arguments as? [String: Any] else {
+            result(nil)
+            return
+          }
+          result(self.showContextMenu(args))
         case "fitHeight":
           guard let self, let height = (call.arguments as? [String: Any])?["height"] as? Double else {
             result(false)
@@ -62,6 +85,16 @@ class MainFlutterWindow: NSWindow {
     NSApp.activate(ignoringOtherApps: true)
   }
 
+  private static let frameName = "ZnaikaMainWindow"
+
+  /// 1200×760 по центру экрана, но не больше его рабочей области.
+  private func setDefaultFrame() {
+    guard let visible = (screen ?? NSScreen.main)?.visibleFrame else { return }
+    let size = NSSize(width: min(1200, visible.width), height: min(760, visible.height))
+    let origin = NSPoint(x: visible.midX - size.width / 2, y: visible.midY - size.height / 2)
+    setFrame(NSRect(origin: origin, size: size), display: true)
+  }
+
   /// Высота окна под содержимое: верхний край остаётся на месте, окно целиком
   /// в рабочей области экрана (без строки меню и Dock). Не помещается — false.
   private func fitHeight(_ height: CGFloat) -> Bool {
@@ -78,6 +111,36 @@ class MainFlutterWindow: NSWindow {
     return true
   }
 
+  /// Контекстное меню: пункты из Flutter, ответ — номер выбранного. popUp возвращается,
+  /// когда меню закрыто, поэтому выбор известен сразу.
+  private func showContextMenu(_ args: [String: Any]) -> Int? {
+    guard let view = contentViewController?.view,
+          let items = args["items"] as? [[String: Any]],
+          let x = args["x"] as? Double, let y = args["y"] as? Double
+    else { return nil }
+    let menu = NSMenu()
+    menu.autoenablesItems = false
+    let picker = ContextMenuPicker()
+    for (index, item) in items.enumerated() {
+      if item["separator"] as? Bool == true {
+        menu.addItem(.separator())
+        continue
+      }
+      let menuItem = NSMenuItem(
+        title: item["label"] as? String ?? "",
+        action: #selector(ContextMenuPicker.pick(_:)),
+        keyEquivalent: ""
+      )
+      menuItem.target = picker
+      menuItem.tag = index
+      menuItem.isEnabled = item["enabled"] as? Bool ?? true
+      menu.addItem(menuItem)
+    }
+    let point = NSPoint(x: x, y: view.isFlipped ? y : view.bounds.height - y)
+    menu.popUp(positioning: nil, at: point, in: view)
+    return picker.picked
+  }
+
   /// Канал `znaika/files`: действия с файлами, которые в macOS делаются через AppKit.
   /// - `trash(path)` — переместить в Корзину (встречу можно вернуть, как в Finder);
   /// - `saveCopy(name, source)` — то же для копии готового файла (звук встречи);
@@ -85,11 +148,19 @@ class MainFlutterWindow: NSWindow {
   ///   возвращает путь сохранённого файла или nil, если пользователь отменил;
   /// - `chooseFolder(current)` — панель «Открыть» для выбора папки (можно создать новую);
   ///   возвращает путь или nil, если отменили.
+  /// - `reveal(path)` — показать файл или папку в Finder.
   private func registerFilesChannel(messenger: FlutterBinaryMessenger) {
     let channel = FlutterMethodChannel(name: "znaika/files", binaryMessenger: messenger)
     channel.setMethodCallHandler { [weak self] call, result in
       let args = call.arguments as? [String: Any] ?? [:]
       switch call.method {
+      case "reveal":
+        guard let path = args["path"] as? String else {
+          result(FlutterError(code: "args", message: "нужен path", details: nil))
+          return
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        result(nil)
       case "trash":
         guard let path = args["path"] as? String else {
           result(FlutterError(code: "args", message: "нужен path", details: nil))
@@ -259,5 +330,14 @@ final class MeetingAudioPlayer {
     let rms = zip(sums, counts).map { $1 > 0 ? ($0 / Double($1)).squareRoot() : 0 }
     let peak = rms.max() ?? 0
     return peak > 0 ? rms.map { $0 / peak } : rms
+  }
+}
+
+/// Цель пунктов контекстного меню: запоминает, какой выбрали.
+private final class ContextMenuPicker: NSObject {
+  var picked: Int?
+
+  @objc func pick(_ sender: NSMenuItem) {
+    picked = sender.tag
   }
 }

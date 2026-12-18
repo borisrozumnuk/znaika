@@ -1,13 +1,16 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/cupertino.dart';
+import 'package:flutter/cupertino.dart' hide OverlayVisibilityMode;
 import 'package:flutter/services.dart';
 import 'package:macos_ui/macos_ui.dart';
-import 'package:macos_window_utils/macos/ns_window_button_type.dart';
 
 import 'app_globals.dart';
+import 'audio_retention.dart';
 import 'chat_page.dart';
+import 'chats.dart' show SavedChat;
+import 'context_menu.dart';
+import 'echo_filter.dart';
 import 'llm_provider.dart';
 import 'meeting_chat.dart';
 import 'log.dart';
@@ -16,15 +19,19 @@ import 'meeting_view.dart';
 import 'meetings.dart';
 import 'model_manager.dart';
 import 'model_manifest.dart';
+import 'my_tasks.dart';
+import 'my_tasks_page.dart';
 import 'platform_files.dart';
 import 'recorder_page.dart';
-import 'settings_sheet.dart';
+import 'settings_page.dart';
 import 'speaker_emoji.dart';
 import 'summarizer.dart';
 import 'transcriber.dart';
 import 'ui.dart';
+import 'window_shell.dart';
 
-/// Окно приложения: слева — боковая панель со встречами, справа — запись или выбранная встреча.
+/// Окно приложения (docs/spec/redesign.md): боковая панель разделов, колонка со списком встреч
+/// и основная область — запись, выбранная встреча или «Спросить».
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
 
@@ -40,11 +47,40 @@ class _HomePageState extends State<HomePage> {
   final _recorder = RecorderController();
   List<Meeting> _meetings = [];
 
+  /// Список встреч прочитан хотя бы раз.
+  bool _loaded = false;
+
   /// Выбранная встреча; null — экран записи или чат ([_chat]).
   Meeting? _selected;
 
   /// Открыт чат по встречам (когда встреча не выбрана).
   bool _chat = false;
+
+  /// Открыт раздел «Мои задачи».
+  bool _tasksOpen = false;
+
+  /// Задачи из заметок всех встреч; число открытых — на пункте боковой панели.
+  late final _myTasks = MyTasks(
+    _store,
+    userName: () => userName.name,
+    // Отметка «выполнено» изменила summary.md: встреча перечитывается, файл экспорта — тоже.
+    onSummaryChanged: (meeting) async {
+      await _reload();
+      await _autoExport(meeting.dir);
+    },
+  );
+
+  /// «Прослушать» из задачи: MeetingView включает звук с этого момента.
+  final _playRequests = ValueNotifier<({String path, Duration at})?>(null);
+
+  /// Открыт раздел «Настройки» на этой вкладке; null — не открыт.
+  SettingsTab? _settings;
+
+  /// Последняя открытая вкладка настроек — на время работы приложения.
+  SettingsTab _lastSettingsTab = SettingsTab.general;
+
+  /// Сколько раз просили новый шаблон («Добавить шаблон…»): вкладка «Шаблоны» открывается с ним.
+  ({int n, String id})? _templateRequest;
 
   /// Есть хоть одна обработанная встреча — чату есть о чём отвечать.
   bool _hasAnalyzed = false;
@@ -70,7 +106,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   /// Чат открыт и доступен (модель удалили, пока он был открыт, — показываем запись).
-  bool get _chatShown => _chat && _chatUnavailable == null;
+  bool get _chatShown => _chat && _settings == null && !_tasksOpen;
 
   /// Обработанная — с заметками или расшифровкой с речью, и уже не обрабатывается.
   Future<bool> _anyAnalyzed(List<Meeting> meetings) async {
@@ -86,26 +122,70 @@ class _HomePageState extends State<HomePage> {
 
   void _onModelsChanged() => setState(() {});
 
+  /// Экран записи открыт намеренно («Записать», строка идущей записи). Иначе, когда ничего
+  /// не выбрано, открыта последняя встреча: пустого экрана записи между встречами нет.
+  bool _recorderOpen = false;
+
   void _showRecorder() => setState(() {
+    _recorderOpen = true;
     _selected = null;
     _chat = false;
+    _settings = null;
+    _tasksOpen = false;
   });
 
+  /// «Спросить»: выбранная встреча остаётся — «Встречи» вернут к ней.
   void _showChat() => setState(() {
-    _selected = null;
+    _recorderOpen = false;
     _chat = true;
+    _settings = null;
+    _tasksOpen = false;
   });
+
+  /// «Мои задачи»: выбранная встреча остаётся — «Встречи» вернут к ней.
+  void _showTasks() => setState(() {
+    _chat = false;
+    _settings = null;
+    _tasksOpen = true;
+  });
+
+  /// «Прослушать» в задаче: встреча открывается и звучит с момента [at].
+  void _openAt(Meeting meeting, Duration at) {
+    _open(meeting);
+    _playRequests.value = (path: meeting.dir.path, at: at);
+  }
 
   /// Встреча из списка или из источников ответа в чате.
-  void _open(Meeting meeting) => setState(() {
+  void _open(Meeting meeting) {
     // В списке — свежая версия (заголовок мог смениться после ответа).
-    _selected =
-        _meetings.where((m) => m.dir.path == meeting.dir.path).firstOrNull ??
-        meeting;
-    _chat = false;
-  });
+    final current = _meetings.where((m) => m.dir.path == meeting.dir.path).firstOrNull;
+    // Источник старого ответа: встречу с тех пор удалили.
+    if (current == null && !meeting.dir.existsSync()) {
+      unawaited(_showError('Встречи «${meeting.title}» больше нет', 'Её удалили. Ответ в чате остался как был.'));
+      return;
+    }
+    setState(() {
+      _recorderOpen = false;
+      _selected = current ?? meeting;
+      _chat = false;
+      _settings = null;
+      _tasksOpen = false;
+    });
+  }
+
+  /// Открытый чат «Спросить» (ChatStore); null — новый.
+  String? _chatId;
+
+  /// Первый вопрос нового чата, пока ответа нет и чат не сохранён; null — вопросов нет.
+  String? _chatDraft;
+
+  /// «Новый» в списке чатов.
+  final _newChatRequests = _Signal();
+
+  void _onChatsChanged() => setState(() {});
 
   final _searchController = TextEditingController();
+  final _searchFocus = FocusNode();
   Timer? _searchDebounce;
   String _query = '';
 
@@ -114,6 +194,12 @@ class _HomePageState extends State<HomePage> {
 
   /// «Переименовать» из строки меню: MeetingView начинает правку заголовка.
   final _renameRequests = _Signal();
+
+  /// «Найти в расшифровке» и встреча из «Поиска по встречам» — поиск по её расшифровке.
+  final _findRequests = ValueNotifier<({String path, String query})?>(null);
+
+  /// «Пометить момент» во встрече — на время её плеера.
+  final _markRequests = _Signal();
 
   /// Идёт переименование: ⌘⌫ должен достаться полю ввода, а не «Удалить встречу».
   bool _renaming = false;
@@ -126,11 +212,59 @@ class _HomePageState extends State<HomePage> {
   /// Кнопка «Остановить» для этих заметок.
   final _notesStops = <String, NotesStop>{};
 
+  /// Собеседники встреч для строк списка, по папке. Читаются из расшифровок после
+  /// каждого обновления списка.
+  final _speakers = <String, List<String>>{};
+
+  Future<void> _loadSpeakers(List<Meeting> meetings) async {
+    final result = <String, List<String>>{};
+    for (final m in meetings) {
+      result[m.dir.path] = speakersOf(await m.readTranscript());
+    }
+    if (mounted) setState(() => _speakers..clear()..addAll(result));
+  }
+
+  /// Имена собеседников других встреч — подсказки в окне «Как зовут 🦊?»: имя и последняя
+  /// встреча с ним. Встречи в списке — новые сверху, первая встреча с именем — последняя.
+  Map<String, String> _knownSpeakers(Meeting except) {
+    final known = <String, String>{};
+    for (final m in _meetings) {
+      if (m.dir.path == except.dir.path) continue;
+      for (final s in _speakers[m.dir.path] ?? const <String>[]) {
+        if (displaySpeaker(s) == s && s != meLabel && s != 'Собеседники') known.putIfAbsent(s, () => m.title);
+      }
+    }
+    return known;
+  }
+
+  /// Собеседники в строке списка: имена через запятую, неназванные — эмодзи;
+  /// одни неназванные — «🦊 🐻 без имён».
+  List<String> _listSpeakers(Meeting meeting) {
+    final speakers = _speakers[meeting.dir.path] ?? const [];
+    final named = [for (final s in speakers) if (displaySpeaker(s) == s) s];
+    final unnamed = [for (final s in speakers) if (displaySpeaker(s) != s) displaySpeaker(s)];
+    return [
+      ...named,
+      if (unnamed.isNotEmpty) named.isEmpty ? '${unnamed.join(' ')} без имён' : unnamed.join(' '),
+    ];
+  }
+
+  /// Стадия обработки для строки списка: «расшифровка», «ждёт модель», «пишутся заметки».
+  static String _shortStage(String stage) => switch (stage.toLowerCase()) {
+        final s when s.contains('расшифров') => 'расшифровка',
+        final s when s.contains('скачива') || s.contains('ждёт') || s.contains('ожида') => 'ждёт модель',
+        _ => 'пишутся заметки',
+      };
+
+  /// Заметки не написались — почему, по папке встречи. Показывается во встрече, а не окном:
+  /// обработка идёт в фоне, и окно посреди другой работы мешало бы.
+  final _notesErrors = <String, String>{};
+
   @override
   void initState() {
     super.initState();
-    // Слушаем контроллер, а не onChanged: MacosSearchField не вызывает onChanged,
-    // когда поле очищают, и список остался бы отфильтрованным.
+    // Слушаем контроллер, а не onChanged: onChanged не приходит, когда поле очищают
+    // кнопкой, и список остался бы отфильтрованным.
     _searchController.addListener(
       () => _onQueryChanged(_searchController.text),
     );
@@ -139,15 +273,61 @@ class _HomePageState extends State<HomePage> {
     _recording.addListener(_onRecordingChanged);
     modelManager.addListener(_onModelsChanged);
     summaryModelChoice.addListener(_onModelsChanged);
+    _myTasks.addListener(_onTasksChanged);
+    // С новым именем «моими» становятся и задачи на это имя.
+    userName.addListener(_onUserNameChanged);
+    chatStore.addListener(_onChatsChanged);
+    unawaited(chatStore.load());
+    // Срок хранения звука сократили в настройках — убрать устаревший звук сразу; кроме того,
+    // раз в сутки, если приложение не закрывают.
+    audioRetention.addListener(_onRetentionChanged);
+    _retentionTimer = Timer.periodic(const Duration(days: 1), (_) => unawaited(_removeExpiredAudio()));
   }
 
-  void _onRecordingChanged() => setState(() {});
+  Timer? _retentionTimer;
+
+  void _onRetentionChanged() => unawaited(_removeExpiredAudio());
+
+  /// Звук встреч старше срока хранения — в Корзину; заметки и расшифровка остаются.
+  Future<void> _removeExpiredAudio() async {
+    if (selftestMode) return;
+    final removed = await removeExpiredAudio(
+      _store,
+      audioRetention.period.keep,
+      moveToTrash: PlatformFiles.moveToTrash,
+      skip: _notesJobs.keys.toSet(),
+    );
+    if (removed == 0 || !mounted) return;
+    logLine('Звук убран по сроку хранения: $removed');
+    audioRetention.removals.value++;
+    await _reload();
+  }
+
+  void _onTasksChanged() => setState(() {});
+
+  void _onUserNameChanged() => unawaited(_myTasks.reload(_meetings));
+
+  /// Запись началась — на экране она (как бы её ни начали: кнопкой, меню или клавишей).
+  void _onRecordingChanged() => setState(() {
+    if (_recording.value && !_recorderOpen) {
+      _recorderOpen = true;
+      _selected = null;
+      _chat = false;
+      _settings = null;
+      _tasksOpen = false;
+    }
+  });
 
   /// «Начать/Остановить запись» из меню «Встреча».
   Future<void> _toggleRecording() async {
     if (!_recording.value) _showRecorder();
     await _recorder.toggle();
   }
+
+  /// «Записать» в боковой панели: экран «Новая встреча» с кнопкой «Начать запись» — запись
+  /// не начинается от случайного щелчка. Идёт запись — кнопка просто возвращает к ней.
+  /// Сразу начинает запись только ⌃⌥R.
+  void _record() => _showRecorder();
 
   @override
   void dispose() {
@@ -157,10 +337,21 @@ class _HomePageState extends State<HomePage> {
     _recording.removeListener(_onRecordingChanged);
     modelManager.removeListener(_onModelsChanged);
     summaryModelChoice.removeListener(_onModelsChanged);
+    _myTasks.removeListener(_onTasksChanged);
+    userName.removeListener(_onUserNameChanged);
+    chatStore.removeListener(_onChatsChanged);
+    audioRetention.removeListener(_onRetentionChanged);
+    _retentionTimer?.cancel();
+    _newChatRequests.dispose();
+    _myTasks.dispose();
+    _playRequests.dispose();
     _recording.dispose();
     _searchController.dispose();
+    _searchFocus.dispose();
     _searchDebounce?.cancel();
     _renameRequests.dispose();
+    _findRequests.dispose();
+    _markRequests.dispose();
     super.dispose();
   }
 
@@ -172,20 +363,20 @@ class _HomePageState extends State<HomePage> {
     await _autoExport(meeting.dir);
   }
 
-  /// «Настройки…»: [tab] — на этой вкладке, null — на последней открытой.
-  void _openSettings([SettingsTab? tab]) => showMacosSheet<void>(
-        context: context,
-        barrierDismissible: true,
-        builder: (_) => SettingsSheet(exportAll: _exportAll, tab: tab),
-      );
+  /// Раздел «Настройки» (⌘,): [tab] — на этой вкладке, null — на последней открытой.
+  /// Запись при этом продолжается.
+  void _openSettings([SettingsTab? tab]) => setState(() {
+    _settings = _lastSettingsTab = tab ?? _lastSettingsTab;
+    _tasksOpen = false;
+  });
 
-  /// «Добавить шаблон…» в списке шаблонов встречи: настройки с новым шаблоном.
+  /// «Изменить шаблоны…» в списке шаблонов встречи: вкладка «Шаблоны» на шаблоне [id].
   /// Шаблон встречи при этом не меняется.
-  void _addTemplate() => showMacosSheet<void>(
-        context: context,
-        barrierDismissible: true,
-        builder: (_) => SettingsSheet(exportAll: _exportAll, tab: SettingsTab.templates, newTemplate: true),
-      );
+  void _editTemplates(String id) => setState(() {
+    _tasksOpen = false;
+    _templateRequest = (n: (_templateRequest?.n ?? 0) + 1, id: id);
+    _settings = _lastSettingsTab = SettingsTab.templates;
+  });
 
   /// «Выгрузить все встречи» в папку автоэкспорта; сколько выгружено.
   Future<int> _exportAll() async {
@@ -229,6 +420,7 @@ class _HomePageState extends State<HomePage> {
       if (mounted) setState(() => _notesJobs[key] = progress);
     }
 
+    _notesErrors.remove(key);
     update(NotesProgress(stage));
     final stop = _notesStops[key] = NotesStop();
     try {
@@ -248,6 +440,7 @@ class _HomePageState extends State<HomePage> {
         onText: (text) => update(NotesProgress(stage, text)),
         stop: stop,
       );
+      _store.setNotesModel(meeting.dir, model.name);
     } on NotesStopped {
       // Остановили кнопкой: прежние заметки и пометка «устарели» остаются.
       logLine('Пересоздание заметок остановлено: ${meeting.dir.path}');
@@ -259,7 +452,7 @@ class _HomePageState extends State<HomePage> {
         stdout.writeln('SELFTEST regenerate error: $e');
         exit(1);
       }
-      if (mounted) await _showError('Не удалось пересоздать заметки', '$e');
+      _notesErrors[key] = '$e';
     } finally {
       _notesStops.remove(key);
       if (mounted) setState(() => _notesJobs.remove(key));
@@ -284,10 +477,16 @@ class _HomePageState extends State<HomePage> {
 
     update(NotesProgress(stage));
     final stop = _notesStops[key] = NotesStop();
-    // Встреча с «Новая встреча» в заголовке уже в базе — открываем её.
+    // Встреча с «Без названия» в заголовке уже в базе — открываем её.
     await _reload(open: open ? key : null);
     var title = '';
     var interrupted = false;
+    // Название, вписанное во время записи, модель не трогает.
+    Future<String?> ownTitle() async => switch (await Meeting.titleOf(recorded.dir)) {
+      final t? when t.trim().isNotEmpty && !isUntitled(t) => t,
+      _ => null,
+    };
+    final titled = await ownTitle() != null;
     try {
       final lines = await recorded.transcribe();
       if (lines.isEmpty) {
@@ -303,22 +502,23 @@ class _HomePageState extends State<HomePage> {
           lines,
           template: template,
           userName: userName.name,
+          marks: await Meeting.marksOf(recorded.dir),
           outFile: File('$key/summary.md'),
           savedSummary: await recorded.readSavedSummary?.call(),
           onProgress: (s) => update(NotesProgress(stage = s)),
           onText: (text) => update(NotesProgress(stage, text)),
           onTitleError: (error) => logLine('Заголовок не получился: $error'),
           stop: stop,
+          writeTitle: !titled,
         );
+        if (recorded.model case final model?) _store.setNotesModel(recorded.dir, model.name);
       }
     } on NotesStopped {
       logLine('Заметки к новой встрече остановлены: $key');
     } catch (e) {
       logLine('Обработка встречи не удалась ($key): $e');
       if (selftestMode) stdout.writeln('SELFTEST error: $e');
-      if (mounted && !selftestMode) {
-        await _showError('Не удалось обработать встречу', '$e');
-      }
+      _notesErrors[key] = '$e';
     } finally {
       _notesStops.remove(key);
       // Окно закрыли посреди обработки (приложение выходит) — пометка остаётся,
@@ -326,6 +526,8 @@ class _HomePageState extends State<HomePage> {
       interrupted = !mounted;
     }
     if (interrupted) return;
+    // Название вписали — во время записи или пока шла обработка — оно и остаётся.
+    title = await ownTitle() ?? title;
     // Пустой заголовок — первая фраза заметок (или «Встреча без заметок»).
     await _store.finish(recorded.dir, title: title);
     await _store.setProcessing(recorded.dir, false);
@@ -439,21 +641,30 @@ class _HomePageState extends State<HomePage> {
         'Удалить её можно, когда заметки будут готовы. Чтобы не ждать, нажмите «Остановить».',
       );
     }
+    // Задачи встречи на мне, и открытые, и выполненные: «Мои задачи» показывают и те и другие.
+    final mine = _myTasks.tasks.where((t) => t.meeting.dir.path == meeting.dir.path).length;
     final confirmed = await showMacosAlertDialog<bool>(
       context: context,
-      builder: (context) => MacosAlertDialog(
+      builder: (context) => DestructiveDialog(
+        child: MacosAlertDialog(
         appIcon: const MacosIcon(CupertinoIcons.trash, size: 48),
         title: Text(
           'Удалить встречу «${meeting.title}»?',
           textAlign: TextAlign.center,
         ),
-        message: const Text(
-          'Запись, расшифровка и заметки будут перемещены в Корзину.',
+        message: Text(
+          [
+            'Запись, расшифровка и заметки будут перемещены в Корзину.',
+            switch (mine) {
+              0 => null,
+              1 => 'Ваша задача из этой встречи пропадёт из «Моих задач».',
+              _ => 'Ваши задачи из этой встречи пропадут из «Моих задач».',
+            },
+          ].nonNulls.join(' '),
           textAlign: TextAlign.center,
         ),
         primaryButton: PushButton(
           controlSize: ControlSize.large,
-          color: MacosColors.systemRedColor.resolveFrom(context),
           onPressed: () => Navigator.of(context).pop(true),
           child: const Text('Удалить'),
         ),
@@ -463,6 +674,7 @@ class _HomePageState extends State<HomePage> {
           onPressed: () => Navigator.of(context).pop(false),
           child: const Text('Отменить'),
         ),
+      ),
       ),
     );
     if (confirmed != true || !mounted) return;
@@ -478,6 +690,40 @@ class _HomePageState extends State<HomePage> {
     }
     _selected = next;
     await _reload();
+  }
+
+  /// «Пересоздать заметки» из меню: прежние заметки пропадут, вернуть их нельзя — сначала
+  /// спросить. Заметок ещё нет — писать сразу.
+  Future<void> _confirmRegenerate(Meeting meeting) async {
+    final summary = await meeting.readSummary();
+    if (!mounted) return;
+    if (summary != null && summary.trim().isNotEmpty) {
+      final confirmed = await showMacosAlertDialog<bool>(
+        context: context,
+        builder: (context) => MacosAlertDialog(
+          appIcon: const MacosIcon(CupertinoIcons.arrow_clockwise, size: 48),
+          title: const Text('Пересоздать заметки?', textAlign: TextAlign.center),
+          message: Text(
+            '${summaryModelChoice.name} напишет заметки по расшифровке заново, '
+            'нынешние пропадут. Имена собеседников и отметки задач сохранятся.',
+            textAlign: TextAlign.center,
+          ),
+          primaryButton: PushButton(
+            controlSize: ControlSize.large,
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Пересоздать'),
+          ),
+          secondaryButton: PushButton(
+            controlSize: ControlSize.large,
+            secondary: true,
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Отменить'),
+          ),
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+    await _regenerateNotes(meeting);
   }
 
   Future<void> _showError(String title, String message) =>
@@ -516,8 +762,8 @@ class _HomePageState extends State<HomePage> {
     renameSpeaker: (from, to) => _renameSpeaker(meeting, from, to),
     regenerateNotes: _notesJobs.containsKey(meeting.dir.path)
         ? null
-        : () => _regenerateNotes(meeting),
-    addTemplate: _addTemplate,
+        : () => _confirmRegenerate(meeting),
+    editTemplates: _editTemplates,
     chooseTemplate: _notesJobs.containsKey(meeting.dir.path)
         ? null
         : (template) async {
@@ -534,7 +780,56 @@ class _HomePageState extends State<HomePage> {
     copyNotes: () => _copyNotes(meeting),
     copyTranscript: () => _copyTranscript(meeting),
     delete: () => _confirmDelete(meeting),
+    reveal: () => PlatformFiles.reveal(meeting.dir),
+    setTaskDone: _myTasks.setDone,
   );
+
+  /// Контекстное меню встречи в списке — те же действия, что в меню ⋯ встречи.
+  List<ContextMenuEntry?> _meetingMenu(Meeting meeting) {
+    final actions = _actionsFor(meeting);
+    final busy = _notesJobs.containsKey(meeting.dir.path);
+    final hasTranscript = meeting.transcriptFile.existsSync();
+    final hasNotes = meeting.summaryFile.existsSync();
+    return [
+      (
+        label: 'Переименовать',
+        onTap: _renaming
+            ? null
+            : () {
+                _open(meeting);
+                // Переименование — в заголовке открытой встречи: после кадра она уже на экране.
+                WidgetsBinding.instance.addPostFrameCallback((_) => _renameRequests.fire());
+              },
+      ),
+      (label: 'Пересоздать заметки', onTap: hasTranscript ? actions.regenerateNotes : null),
+      null,
+      (label: 'Скопировать заметки', onTap: hasNotes && !busy ? actions.copyNotes : null),
+      (label: 'Скопировать расшифровку', onTap: hasTranscript ? actions.copyTranscript : null),
+      (label: 'Экспортировать…', onTap: actions.export),
+      (label: 'Показать в Finder', onTap: actions.reveal),
+      null,
+      (label: 'Удалить встречу…', onTap: _renaming ? null : actions.delete),
+    ];
+  }
+
+  /// Контекстное меню идущей записи.
+  List<ContextMenuEntry?> _recordingMenu(RecordingStatus status) => [
+    (label: status.paused ? 'Продолжить запись' : 'Пауза', onTap: _recorder.togglePause),
+    (label: 'Пометить момент', onTap: status.paused ? null : _recorder.mark),
+    null,
+    (label: 'Остановить запись', onTap: () => unawaited(_recorder.toggle())),
+  ];
+
+  /// Контекстное меню чата: удалить. Открытый чат после удаления сменяется новым.
+  List<ContextMenuEntry?> _chatMenu(SavedChat chat) => [
+    (
+      label: 'Удалить чат…',
+      onTap: () async {
+        if (!await confirmDeleteChat(context, chat) || !mounted) return;
+        if (_chatId == chat.id) _newChatRequests.fire();
+      },
+    ),
+  ];
 
   /// Строка меню macOS: меню приложения, «Встреча» с горячими клавишами, «Окно».
   List<PlatformMenuItem> _menus() {
@@ -595,17 +890,46 @@ class _HomePageState extends State<HomePage> {
         menus: [
           PlatformMenuItemGroup(
             members: [
-              PlatformMenuItem(
-                label: 'Новая запись',
-                shortcut: const SingleActivator(
-                  LogicalKeyboardKey.keyN,
-                  meta: true,
-                ),
-                onSelected: _showRecorder,
-              ),
+              // ⌃⌥R — то же сочетание, что позже заработает из любого приложения.
               PlatformMenuItem(
                 label: _recording.value ? 'Остановить запись' : 'Начать запись',
+                shortcut: const SingleActivator(
+                  LogicalKeyboardKey.keyR,
+                  control: true,
+                  alt: true,
+                ),
                 onSelected: _toggleRecording,
+              ),
+              // Идёт запись — пометка на её текущее время; иначе — на время плеера встречи.
+              PlatformMenuItem(
+                label: 'Пометить момент',
+                shortcut: const SingleActivator(
+                  LogicalKeyboardKey.keyM,
+                  control: true,
+                  alt: true,
+                ),
+                onSelected: _recording.value
+                    ? _recorder.mark
+                    : selected == null || _recorderOpen
+                    ? null
+                    : _markRequests.fire,
+              ),
+              PlatformMenuItem(
+                label: 'Найти встречу',
+                shortcut: const SingleActivator(
+                  LogicalKeyboardKey.keyF,
+                  meta: true,
+                ),
+                onSelected: _focusSearch,
+              ),
+              PlatformMenuItem(
+                label: 'Найти в расшифровке',
+                shortcut: const SingleActivator(
+                  LogicalKeyboardKey.keyF,
+                  meta: true,
+                  alt: true,
+                ),
+                onSelected: forSelected((m) => _findRequests.value = (path: m.dir.path, query: '')),
               ),
             ],
           ),
@@ -629,7 +953,7 @@ class _HomePageState extends State<HomePage> {
                     selected == null ||
                         _notesJobs.containsKey(selected.dir.path)
                     ? null
-                    : () => _regenerateNotes(selected),
+                    : () => _confirmRegenerate(selected),
               ),
               PlatformMenuItem(
                 label: 'Скопировать заметки',
@@ -655,7 +979,7 @@ class _HomePageState extends State<HomePage> {
             members: [
               // ⌘⌫ — как «Переместить в Корзину» в Finder; удаление всё равно подтверждается.
               PlatformMenuItem(
-                label: 'Удалить встречу',
+                label: 'Удалить встречу…',
                 shortcut: const SingleActivator(
                   LogicalKeyboardKey.backspace,
                   meta: true,
@@ -694,6 +1018,12 @@ class _HomePageState extends State<HomePage> {
     ];
   }
 
+  /// «Найти встречу» (⌘F): раздел «Встречи» и курсор в поиске.
+  void _focusSearch() {
+    _focusMeetings();
+    _searchFocus.requestFocus();
+  }
+
   /// Поиск по мере ввода: пауза 200 мс, чтобы не искать на каждую букву.
   void _onQueryChanged(String query) {
     // Контроллер сообщает и о смене выделения — текст при этом тот же.
@@ -723,7 +1053,10 @@ class _HomePageState extends State<HomePage> {
     }
     await _reload();
     // После продолжения прерванной обработки — сжать WAV встреч, записанных до сжатия звука.
-    if (!selftestMode) unawaited(_resumeUnfinished().then((_) => _archiveOldAudio()));
+    // Затем — убрать звук встреч старше срока хранения.
+    if (!selftestMode) {
+      unawaited(_resumeUnfinished().then((_) => _archiveOldAudio()).then((_) => _removeExpiredAudio()));
+    }
     // ZNAIKA_ASK=<вопрос>[|<уточнение>…] — спросить чат по встречам, вывести ответы и выйти.
     final ask = Platform.environment['ZNAIKA_ASK'];
     if (ask != null) {
@@ -790,12 +1123,16 @@ class _HomePageState extends State<HomePage> {
     if (!mounted) return;
     setState(() {
       _meetings = meetings;
+      _loaded = true;
+      if (open != null) _recorderOpen = false;
       final target = open ?? _selected?.dir.path;
-      // Выбранная встреча могла обновиться (например, получила заголовок).
-      _selected = target == null
-          ? null
-          : meetings.where((m) => m.dir.path == target).firstOrNull;
+      // Выбранная встреча могла обновиться (например, получила заголовок). Её удалили или
+      // ничего не выбрано — открыта последняя, если не открыта запись или чат.
+      _selected = (target == null ? null : meetings.where((m) => m.dir.path == target).firstOrNull) ??
+          (_recorderOpen ? null : meetings.firstOrNull);
     });
+    unawaited(_myTasks.reload(meetings));
+    unawaited(_loadSpeakers(meetings));
     // Список — сразу; доступность чата — после чтения файлов встреч.
     unawaited(
       _anyAnalyzed(meetings).then((analyzed) {
@@ -813,249 +1150,425 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _window(BuildContext context) {
-    return Stack(
-      children: [
-        _windowContent(context),
-        // Модель заметок — в заголовке окна, справа от кнопок «закрыть/свернуть/развернуть».
-        _SummaryModelLabel(onTap: () => _openSettings(SettingsTab.models)),
+    return MacosWindow(
+      child: WindowShell(
+        layout: panelLayout,
+        sidebar: _sidebar,
+        list: switch (_settings) {
+          final tab? => SettingsTabList(selected: tab, onSelect: _openSettings),
+          // Сохранённых чатов нет — колонка не нужна, новый чат на всю ширину.
+          _ when _chatShown => chatStore.chats.isEmpty ? null : _chatList(context),
+          // У «Моих задач» список — в основной области.
+          _ when _tasksOpen => null,
+          // Встреч ещё нет — колонка не нужна: пустой экран «Запишите первую встречу».
+          _ when _meetings.isEmpty && !_recording.value && _hits == null && _loaded => null,
+          _ => _meetingList(context),
+        },
+        // Экран записи не пересоздаётся: запись идёт, пока смотришь прошлые встречи.
+        main: _pages(
+          _settings != null ? 3 : (_tasksOpen ? 4 : (_chatShown ? 1 : (_selected != null ? 2 : 0))),
+          [
+            RecorderPage(
+              store: _store,
+              recording: _recording,
+              controller: _recorder,
+              onRecorded: _processRecording,
+              onEditTemplates: _editTemplates,
+              firstMeeting: _meetings.isEmpty,
+            ),
+            // Тоже не пересоздаётся: переписка остаётся, пока смотришь встречи. Чату не о чем
+            // отвечать или нечем — пустой экран с объяснением.
+            ChatPage(
+              onOpenMeeting: _open,
+              onOpenTasks: _showTasks,
+              chatId: _chatId,
+              onChatChanged: (id) => setState(() {
+                _chatId = id;
+                _chatDraft = null;
+              }),
+              onDraftChanged: (question) => setState(() => _chatDraft = question),
+              newChatRequests: _newChatRequests,
+              unavailable: switch (_chatUnavailable) {
+                final why? => _ChatUnavailable(reason: why, noMeetings: !_hasAnalyzed),
+                _ => null,
+              },
+            ),
+            if (_selected != null)
+              MeetingView(
+                meeting: _selected!,
+                actions: _actionsFor(_selected!),
+                notesProgress: _notesJobs[_selected!.dir.path],
+                notesError: _notesErrors[_selected!.dir.path],
+                knownSpeakers: _knownSpeakers(_selected!),
+                renameRequests: _renameRequests,
+                playRequests: _playRequests,
+                findRequests: _findRequests,
+                markRequests: _markRequests,
+                onEditingChanged: (editing) =>
+                    setState(() => _renaming = editing),
+              )
+            else
+              const SizedBox.shrink(),
+            if (_settings case final tab?)
+              SettingsPage(tab: tab, exportAll: _exportAll, templateRequest: _templateRequest)
+            else
+              const SizedBox.shrink(),
+            // Только открытый: скрытый раскладывался бы в узкой области рядом со списком встреч.
+            if (_tasksOpen)
+              MyTasksPage(
+                tasks: _myTasks,
+                onOpenMeeting: _open,
+                onPlay: _openAt,
+                onSetName: () => _openSettings(SettingsTab.general),
+              )
+            else
+              const SizedBox.shrink(),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Страницы основной области: видна одна, остальные сохраняют состояние, а их
+  /// анимации (индикаторы загрузки, часы записи) стоят, пока страница скрыта.
+  static Widget _pages(int index, List<Widget> children) => IndexedStack(
+        index: index,
+        children: [
+          for (final (i, child) in children.indexed) TickerMode(enabled: i == index, child: child),
+        ],
+      );
+
+  /// Боковая панель разделов; rail — полоса иконок.
+  Widget _sidebar(BuildContext context, bool rail) {
+    return SectionSidebar(
+      rail: rail,
+      record: ValueListenableBuilder(
+        valueListenable: _recorder.status,
+        builder: (context, status, _) => SidebarRecordButton(
+          rail: rail,
+          recording: _recording.value,
+          paused: status?.paused ?? false,
+          elapsed: status?.elapsed,
+          onPressed: _record,
+        ),
+      ),
+      items: [
+        NavItem(
+          rail: rail,
+          icon: CupertinoIcons.calendar,
+          label: 'Встречи',
+          selected: !_chatShown && _settings == null && !_tasksOpen,
+          onTap: () => _focusMeetings(),
+        ),
+        NavItem(
+          rail: rail,
+          icon: CupertinoIcons.checkmark_square,
+          label: 'Мои задачи',
+          selected: _tasksOpen,
+          badge: switch (_myTasks.openCount) {
+            0 => null,
+            final n => '$n',
+          },
+          onTap: _showTasks,
+        ),
+        NavItem(
+          rail: rail,
+          icon: CupertinoIcons.chat_bubble,
+          label: 'Спросить',
+          selected: _chatShown,
+          onTap: _showChat,
+        ),
+      ],
+      bottom: [
+        NavItem(
+          rail: rail,
+          icon: CupertinoIcons.gear,
+          label: 'Настройки',
+          selected: _settings != null,
+          onTap: _openSettings,
+        ),
+        _ModelStatus(rail: rail, onTap: () => _openSettings(SettingsTab.models)),
       ],
     );
   }
 
-  Widget _windowContent(BuildContext context) {
-    return MacosWindow(
-      sidebar: Sidebar(
-        minWidth: 220,
-        startWidth: 260,
-        maxWidth: 380,
-        // Список встреч — основа окна: мышью панель сужается только до minWidth.
-        dragClosed: false,
-        // Закреплено сверху: «Новая запись» и под ней поиск; прокручиваются только встречи.
-        // macos_ui даёт верхней зоне 8 pt по бокам — добавляем до отступа строк списка.
-        top: Padding(
-          padding: const EdgeInsets.only(
-            left: Gap.sidebarInset - 8,
-            right: Gap.sidebarInset - 8,
-            bottom: Gap.tiny,
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: ValueListenableBuilder(
-                      valueListenable: _recording,
-                      builder: (context, recording, _) => _SidebarRow(
-                        icon: recording
-                            ? CupertinoIcons.circle_fill
-                            : CupertinoIcons.mic,
-                        iconColor: recording
-                            ? MacosColors.systemRedColor.resolveFrom(context)
-                            : null,
-                        title: recording ? 'Идёт запись' : 'Новая запись',
-                        selected: _selected == null && !_chatShown,
-                        onTap: _showRecorder,
-                      ),
-                    ),
+  /// «Встречи»: из «Спросить» — к встречам, выбранная встреча остаётся.
+  void _focusMeetings() {
+    setState(() {
+      _chat = false;
+      _settings = null;
+      _tasksOpen = false;
+      // Из чата — к последней встрече; идущая запись остаётся на экране.
+      if (_selected == null && !_recording.value) {
+        _recorderOpen = false;
+        _selected = _meetings.firstOrNull;
+      }
+    });
+  }
+
+  /// Колонка чатов «Спросить»: свежие первыми, название — первый вопрос.
+  Widget _chatList(BuildContext context) {
+    final typography = MacosTheme.of(context).typography;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Высотой с полосу поиска у встреч; подпись — на линии с текстом строк.
+        SizedBox(
+          height: 52,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(Gap.sidebarInset + Gap.related, 0, Gap.sidebarInset, 0),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text('Чаты', style: typography.headline.copyWith(fontWeight: FontWeight.w600)),
+                ),
+                MacosTooltip(
+                  message: 'Новый чат',
+                  child: PushButton(
+                    controlSize: ControlSize.regular,
+                    secondary: true,
+                    onPressed: _newChatRequests.fire,
+                    child: const Text('Новый'),
                   ),
-                  const SizedBox(width: Gap.tiny),
+                ),
+              ],
+            ),
+          ),
+        ),
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(Gap.sidebarInset, Gap.tiny, Gap.sidebarInset, Gap.related),
+            children: [
+              // Открыт новый чат — он первой строкой, пока не сохранится после первого ответа.
+              if (_chatId == null)
+                _SidebarRow(
+                  title: _chatDraft ?? 'Новый чат',
+                  subtitle: _chatDraft == null ? 'Ещё без вопросов' : 'Сохранится после ответа',
+                  selected: true,
+                  onTap: () {},
+                ),
+              for (final chat in chatStore.chats)
+                _SidebarRow(
+                  title: chat.title,
+                  subtitle: chatListLine(chat),
+                  selected: chat.id == _chatId,
+                  onTap: () => setState(() => _chatId = chat.id),
+                  menu: () => _chatMenu(chat),
+                ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(Gap.sidebarInset + Gap.related, Gap.small, Gap.sidebarInset, Gap.small),
+          child: Text(
+            'Чаты хранятся только на этом Mac.',
+            style: typography.callout.copyWith(color: secondaryLabel(context)),
+          ),
+        ),
+      ],
+    );
+  }
+
+  /// Колонка списка встреч: поиск и встречи; прокручиваются только встречи.
+  Widget _meetingList(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Высотой с тулбар основной области — поиск на одной линии с её кнопками.
+        SizedBox(
+          height: 52,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: Gap.sidebarInset),
+            // Своё поле, а не MacosSearchField: тот — колонка на всю высоту полосы,
+            // и поле в нём прижимается к верху окна, а не стоит по центру полосы.
+            child: Center(
+              child: MacosTextField(
+                controller: _searchController,
+                focusNode: _searchFocus,
+                placeholder: 'Поиск по встречам',
+                // Системный цвет подсказки поле пересчитывает в светлотемный — в тёмной теме почти чёрный.
+                placeholderStyle: placeholderStyle(context),
+                prefix: const MacosIcon(CupertinoIcons.search),
+                clearButtonMode: OverlayVisibilityMode.editing,
+                // Подсказка клавиши — пока поле пустое.
+                suffix: Padding(
+                  padding: const EdgeInsets.only(right: Gap.related),
+                  child: Text(
+                    '⌘F',
+                    style: MacosTheme.of(context).typography.caption1.copyWith(color: tertiaryLabel(context)),
+                  ),
+                ),
+                suffixMode: OverlayVisibilityMode.notEditing,
+              ),
+            ),
+          ),
+        ),
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(
+              Gap.sidebarInset,
+              Gap.tiny,
+              Gap.sidebarInset,
+              Gap.related,
+            ),
+            children: [
+              if (_hits case final hits?) ...[
+                _SidebarSectionHeader(
+                  hits.isEmpty ? 'Ничего не найдено' : 'Найдено: ${hits.length}',
+                ),
+                for (final hit in hits)
                   _SidebarRow(
-                    icon: CupertinoIcons.chat_bubble_2,
-                    title: 'Чат',
-                    expand: false,
-                    selected: _selected == null && _chatShown,
-                    enabled: _chatUnavailable == null,
-                    tooltip: _chatUnavailable,
-                    onTap: _showChat,
+                    title: hit.meeting.title,
+                    snippet: hit.snippet,
+                    subtitle: formatMeetingTime(hit.meeting.startedAt),
+                    selected: hit.meeting.dir.path == _selected?.dir.path,
+                    menu: () => _meetingMenu(hit.meeting),
+                    // Нашлось в расшифровке — в ней сразу открыт поиск по тем же словам.
+                    onTap: () {
+                      _open(hit.meeting);
+                      _findRequests.value = (path: hit.meeting.dir.path, query: _query);
+                    },
+                  ),
+              ] else ...[
+                // Идущая запись — первой строкой; щелчок открывает экран записи.
+                ValueListenableBuilder(
+                  valueListenable: _recorder.status,
+                  builder: (context, status, _) => switch (status) {
+                    final s? => _SidebarRow(
+                        title: s.title ?? untitledMeeting,
+                        subtitle: '${s.paused ? 'На паузе' : 'Идёт запись'} · с ${s.since}',
+                        live: !s.paused,
+                        selected: _selected == null && !_chatShown && _settings == null && !_tasksOpen,
+                        onTap: _showRecorder,
+                        menu: () => _recordingMenu(s),
+                      ),
+                    _ => const SizedBox.shrink(),
+                  },
+                ),
+                // Разделы по дате: «Сегодня», «Вчера», «Прошлая неделя»…
+                for (final (i, meeting) in _meetings.indexed) ...[
+                  if (i == 0 || meetingDateGroup(meeting.startedAt) != meetingDateGroup(_meetings[i - 1].startedAt))
+                    _SidebarSectionHeader(meetingDateGroup(meeting.startedAt)),
+                  _SidebarRow(
+                    title: meeting.title,
+                    // В обработке — коротко, что с ней: «расшифровка», «пишутся заметки».
+                    subtitle: switch ((_notesJobs[meeting.dir.path], _notesErrors[meeting.dir.path])) {
+                      (final job?, _) => '${meetingListLine(meeting)} · ${_shortStage(job.stage)}',
+                      (_, _?) => '${meetingListLine(meeting)} · заметки не написаны',
+                      _ => meetingListLine(meeting, speakers: _listSpeakers(meeting)),
+                    },
+                    selected: meeting.dir.path == _selected?.dir.path,
+                    onTap: () => _open(meeting),
+                    menu: () => _meetingMenu(meeting),
                   ),
                 ],
-              ),
-              const SizedBox(height: Gap.related),
-              MacosSearchField(
-                controller: _searchController,
-                placeholder: 'Поиск',
-              ),
+              ],
             ],
           ),
         ),
-        builder: (context, scrollController) => ListView(
-          controller: scrollController,
-          padding: const EdgeInsets.fromLTRB(
-            Gap.sidebarInset,
-            0,
-            Gap.sidebarInset,
-            Gap.related,
-          ),
-          children: [
-            if (_hits case final hits?) ...[
-              _SidebarSectionHeader(
-                hits.isEmpty ? 'Ничего не найдено' : 'Найдено: ${hits.length}',
-              ),
-              for (final hit in hits)
-                _SidebarRow(
-                  title: hit.meeting.title,
-                  snippet: hit.snippet,
-                  subtitle: formatMeetingTime(hit.meeting.startedAt),
-                  selected: hit.meeting.dir.path == _selected?.dir.path,
-                  onTap: () => _open(hit.meeting),
-                ),
-            ] else ...[
-              const _SidebarSectionHeader('Встречи'),
-              if (_meetings.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: Gap.related,
-                    vertical: Gap.tiny,
-                  ),
-                  child: Text(
-                    'Записанные встречи появятся здесь.',
-                    style: MacosTheme.of(context).typography.callout
-                        .copyWith(color: secondaryLabel(context)),
-                  ),
-                ),
-              for (final meeting in _meetings)
-                _SidebarRow(
-                  title: meeting.title,
-                  subtitle: _notesJobs.containsKey(meeting.dir.path)
-                      ? '${formatMeetingTime(meeting.startedAt)} · обработка…'
-                      : formatMeetingTime(meeting.startedAt),
-                  selected: meeting.dir.path == _selected?.dir.path,
-                  onTap: () => _open(meeting),
-                ),
-            ],
-          ],
-        ),
-        bottom: const _ModelDownloadStatus(),
-      ),
-      // Экран записи не пересоздаётся: запись идёт, пока смотришь прошлые встречи.
-      child: IndexedStack(
-        index: _selected != null ? 2 : (_chatShown ? 1 : 0),
-        children: [
-          RecorderPage(
-            store: _store,
-            recording: _recording,
-            controller: _recorder,
-            onRecorded: _processRecording,
-            onAddTemplate: _addTemplate,
-          ),
-          // Тоже не пересоздаётся: переписка остаётся, пока смотришь встречи.
-          ChatPage(onOpenMeeting: _open),
-          if (_selected != null)
-            MeetingView(
-              meeting: _selected!,
-              actions: _actionsFor(_selected!),
-              notesProgress: _notesJobs[_selected!.dir.path],
-              renameRequests: _renameRequests,
-              onEditingChanged: (editing) =>
-                  setState(() => _renaming = editing),
-            )
-          else
-            const SizedBox.shrink(),
-        ],
-      ),
+      ],
     );
   }
 }
 
-/// название модели и значок локального или внешнего режима рядом с кнопками окна
-/// Положение кнопок окна спрашиваем у macOS: оно зависит от стиля заголовка окна.
-class _SummaryModelLabel extends StatefulWidget {
-  const _SummaryModelLabel({required this.onTap});
+/// Модель для заметок внизу боковой панели: название и где она работает. Щелчок — настройки
+/// на вкладке «Модели». В полосе иконок — только значок с подсказкой.
+class _ModelStatus extends StatelessWidget {
+  const _ModelStatus({required this.rail, required this.onTap});
 
-  /// Щелчок по названию — настройки на вкладке «Модели».
+  final bool rail;
   final VoidCallback onTap;
 
   @override
-  State<_SummaryModelLabel> createState() => _SummaryModelLabelState();
-}
-
-class _SummaryModelLabelState extends State<_SummaryModelLabel> {
-  /// Правый край кнопки «развернуть» и вертикальный центр кнопок от верха окна.
-  /// По умолчанию — как у окна с объединённым тулбаром (до ответа macOS и в тестах).
-  double _left = 70;
-  double _centerY = 26;
-
-  @override
-  void initState() {
-    super.initState();
-    _locate();
-  }
-
-  Future<void> _locate() async {
-    try {
-      final zoom = await WindowManipulator.getStandardWindowButtonPosition(
-        buttonType: NSWindowButtonType.zoomButton,
-      );
-      final titlebar = await WindowManipulator.getTitlebarHeight();
-      if (!mounted) return;
-      setState(() {
-        _left = zoom.right;
-        // y кнопки macOS отсчитывает от низа заголовка окна.
-        _centerY = titlebar - zoom.top - zoom.height / 2;
-      });
-    } catch (_) {
-      // Нет нативной части (тесты) — остаёмся на значениях по умолчанию.
-    }
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final typography = MacosTheme.of(context).typography;
-    const height = 20.0;
-    return Positioned(
-      left: _left + Gap.small,
-      top: _centerY - height / 2,
-      height: height,
-      child: ListenableBuilder(
-        listenable: Listenable.merge([summaryModelChoice, modelManager]),
-        builder: (context, _) =>
-            _label(context, typography, summaryModelChoice.name),
-      ),
-    );
-  }
-
-  Widget _label(BuildContext context, MacosTypography typography, String name) {
-    final profile = summaryModelChoice.external;
-    return MacosTooltip(
-      message: summaryModelChoice.unsaved
-          ? 'Не удалось сохранить выбор модели. Нажмите, чтобы повторить сохранение'
-          : profile == null
-          ? '$name пишет заметки и отвечает в чате на этом Mac без интернета. '
-              'Нажмите, чтобы сменить модель'
-          : '$name - внешняя модель. Текст для заметок, заголовков и чата '
-              'получает ${Uri.parse(profile.url).host}. Нажмите, чтобы сменить модель',
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: GestureDetector(
-          // Выбор модели — вкладка «Модели» в настройках.
-          onTap: widget.onTap,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 110),
-                child: Text(
-                  name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: typography.subheadline.copyWith(
-                    fontWeight: FontWeight.w600,
-                    color: secondaryLabel(context),
-                  ),
-                ),
-              ),
-              const SizedBox(width: Gap.tiny),
-              MacosIcon(
-                summaryModelChoice.unsaved ? CupertinoIcons.exclamationmark_triangle :
-                    profile == null ? CupertinoIcons.device_laptop : CupertinoIcons.globe,
-                size: 13,
-                color: tertiaryLabel(context),
-              ),
-            ],
+    return ListenableBuilder(
+      listenable: Listenable.merge([summaryModelChoice, modelManager]),
+      builder: (context, _) {
+        final typography = MacosTheme.of(context).typography;
+        final name = summaryModelChoice.name;
+        final profile = summaryModelChoice.external;
+        final unsaved = summaryModelChoice.unsaved;
+        final tooltip = unsaved
+            ? 'Не удалось сохранить выбор модели. Нажмите, чтобы повторить сохранение'
+            : profile == null
+            ? '$name пишет заметки и отвечает в чате на этом Mac без интернета. '
+                'Нажмите, чтобы сменить модель'
+            : '$name - внешняя модель. Текст для заметок, заголовков и чата '
+                'получает ${Uri.parse(profile.url).host}. Нажмите, чтобы сменить модель';
+        // Где работает модель: ноутбук — на этом Mac, глобус — внешняя. Выбор не сохранился —
+        // оранжевый треугольник; модель ещё не скачана — значок бледнее.
+        final icon = MacosIcon(
+          unsaved
+              ? CupertinoIcons.exclamationmark_triangle
+              : profile == null
+              ? CupertinoIcons.device_laptop
+              : CupertinoIcons.globe,
+          size: rail ? 16 : 14,
+          color: unsaved
+              ? MacosColors.systemOrangeColor.resolveFrom(context)
+              : summaryModelChoice.ready
+              ? secondaryLabel(context)
+              : tertiaryLabel(context),
+        );
+        final where = profile == null ? 'Заметки и чат · на этом Mac' : 'Внешняя модель · ${Uri.parse(profile.url).host}';
+        final label = MacosTooltip(
+          message: tooltip,
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onTap,
+              child: rail
+                  ? SizedBox(width: 40, height: 24, child: Center(child: icon))
+                  : Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: Gap.related, vertical: Gap.tiny),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              icon,
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: typography.subheadline.copyWith(fontWeight: FontWeight.w600),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: Gap.line),
+                          Text(
+                            where,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: typography.callout.copyWith(color: secondaryLabel(context)),
+                          ),
+                        ],
+                      ),
+                    ),
+            ),
           ),
-        ),
-      ),
+        );
+        if (rail) return label;
+        // Идёт загрузка — вместо названия модели её ход; щелчок так же ведёт в «Модели».
+        if (_pendingPackage() case final package?) {
+          return MacosTooltip(
+            message: tooltip,
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: onTap,
+                child: _ModelDownloadStatus(package: package),
+              ),
+            ),
+          );
+        }
+        return label;
+      },
     );
   }
 }
@@ -1087,7 +1600,7 @@ class _SidebarSectionHeader extends StatelessWidget {
   }
 }
 
-/// Строка боковой панели: выделение — системным акцентным цветом, как в Finder и Заметках.
+/// Встреча в списке: выделение — системным акцентным цветом, как в Finder и Заметках.
 class _SidebarRow extends StatefulWidget {
   const _SidebarRow({
     required this.title,
@@ -1095,27 +1608,21 @@ class _SidebarRow extends StatefulWidget {
     required this.onTap,
     this.subtitle,
     this.snippet,
-    this.icon,
-    this.iconColor,
-    this.expand = true,
-    this.enabled = true,
-    this.tooltip,
+    this.live = false,
+    this.menu,
   });
 
-  /// false — строка бледная и не нажимается (почему — в [tooltip]).
-  final bool enabled;
-  final String? tooltip;
+  /// Пункты контекстного меню строки (правый щелчок или щелчок с Control); null — меню нет.
+  final List<ContextMenuEntry?> Function()? menu;
 
   final String title;
-
-  /// false — по ширине содержимого (короткая кнопка рядом с другой строкой).
-  final bool expand;
   final String? subtitle;
+
+  /// Идёт запись — красная точка перед подписью.
+  final bool live;
 
   /// Фрагмент найденного текста; совпадения обрамлены \u0001…\u0002.
   final String? snippet;
-  final IconData? icon;
-  final Color? iconColor;
   final bool selected;
   final VoidCallback onTap;
 
@@ -1125,6 +1632,9 @@ class _SidebarRow extends StatefulWidget {
 
 class _SidebarRowState extends State<_SidebarRow> {
   bool _hovered = false;
+
+  /// Открыто контекстное меню строки — она обведена, как в Finder.
+  bool _menuOpen = false;
 
   @override
   Widget build(BuildContext context) {
@@ -1140,83 +1650,91 @@ class _SidebarRowState extends State<_SidebarRow> {
                     : const Color(0x0F000000))
               : null);
     final row = MouseRegion(
-      onEnter: (_) => setState(() => _hovered = widget.enabled),
+      onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: widget.enabled ? widget.onTap : null,
-        child: Opacity(
-          opacity: widget.enabled ? 1 : 0.4,
-          child: Container(
-            margin: const EdgeInsets.symmetric(vertical: 1),
-            padding: EdgeInsets.symmetric(
-              horizontal: Gap.related,
-              vertical: widget.subtitle == null ? 6 : 5,
-            ),
-            decoration: BoxDecoration(
-              color: background,
-              borderRadius: BorderRadius.circular(6),
-            ),
-            child: Row(
-              mainAxisSize: widget.expand ? MainAxisSize.max : MainAxisSize.min,
-              children: [
-                if (widget.icon != null) ...[
-                  MacosIcon(
-                    widget.icon!,
-                    size: 16,
-                    color: selected
-                        ? onAccent
-                        : (widget.iconColor ?? theme.primaryColor),
+        // Щелчок с Control — контекстное меню, а не выбор строки.
+        onTap: () {
+          if (widget.menu != null && controlClick()) return;
+          widget.onTap();
+        },
+        child: Container(
+          margin: const EdgeInsets.symmetric(vertical: 1),
+          padding: EdgeInsets.symmetric(
+            horizontal: Gap.related,
+            vertical: widget.subtitle == null ? 6 : 5,
+          ),
+          decoration: BoxDecoration(
+            color: background,
+            borderRadius: BorderRadius.circular(6),
+            border: _menuOpen && !selected ? Border.all(color: theme.primaryColor, width: 2) : null,
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                widget.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: typography.body.copyWith(
+                  color: selected ? onAccent : null,
+                ),
+              ),
+              if (widget.snippet != null)
+                Text.rich(
+                  _highlight(
+                    widget.snippet!,
+                    typography.callout.copyWith(
+                      color: selected ? onAccent : null,
+                    ),
                   ),
-                  const SizedBox(width: Gap.related),
-                ],
-                Flexible(
-                  fit: widget.expand ? FlexFit.tight : FlexFit.loose,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        widget.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: typography.body.copyWith(
-                          color: selected ? onAccent : null,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              if (widget.subtitle != null)
+                Row(
+                  children: [
+                    if (widget.live) ...[
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          color: selected ? onAccent : MacosColors.systemRedColor.resolveFrom(context),
+                          shape: BoxShape.circle,
                         ),
                       ),
-                      if (widget.snippet != null)
-                        Text.rich(
-                          _highlight(
-                            widget.snippet!,
-                            typography.callout.copyWith(
-                              color: selected ? onAccent : null,
-                            ),
-                          ),
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      if (widget.subtitle != null)
-                        Text(
-                          widget.subtitle!,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: typography.callout.copyWith(
-                            color: selected
-                                ? onAccent.withValues(alpha: 0.8)
-                                : secondaryLabel(context),
-                          ),
-                        ),
+                      const SizedBox(width: 5),
                     ],
-                  ),
+                    Expanded(
+                      child: Text(
+                        widget.subtitle!,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: typography.callout.copyWith(
+                          color: selected
+                              ? onAccent.withValues(alpha: 0.8)
+                              : secondaryLabel(context),
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
+            ],
           ),
         ),
       ),
     );
-    final tooltip = widget.tooltip;
-    return tooltip == null ? row : MacosTooltip(message: tooltip, child: row);
+    final menu = widget.menu;
+    if (menu == null) return row;
+    return ContextMenuRegion(
+      entries: menu,
+      onMenu: (open) {
+        if (mounted) setState(() => _menuOpen = open);
+      },
+      child: row,
+    );
   }
 }
 
@@ -1237,74 +1755,77 @@ TextSpan _highlight(String snippet, TextStyle style) {
 }
 
 /// Пока какая-то модель докачивается — прогресс внизу боковой панели.
+/// Недокачанная модель: первая из обязательных (они качаются по очереди), иначе модель
+/// для заметок, которую выбрали скачать. null — всё скачано.
+ModelPackage? _pendingPackage() {
+  bool active(ModelPackage p) =>
+      modelManager.stateOf(p).status == PackageStatus.downloading || modelManager.stateOf(p).status == PackageStatus.queued;
+  final package = modelManager.requiredPackages.where((p) => modelManager.stateOf(p).status != PackageStatus.ready).firstOrNull ??
+      allPackages.where((p) => !modelManager.requiredPackages.contains(p) && active(p)).firstOrNull;
+  if (selftestMode || package == null || modelManager.stateOf(package).status == PackageStatus.checking) return null;
+  return package;
+}
+
+/// Загрузка внизу боковой панели вместо названия модели: «Gemma 4 E4B · 38 %», полоска
+/// и что пока работает.
 class _ModelDownloadStatus extends StatelessWidget {
-  const _ModelDownloadStatus();
+  const _ModelDownloadStatus({required this.package});
+
+  final ModelPackage package;
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: modelManager,
-      builder: (context, _) {
-        // Первая недокачанная обязательная модель (они качаются по очереди),
-        // иначе — модель для заметок, которую выбрали скачать.
-        bool active(ModelPackage p) =>
-            modelManager.stateOf(p).status == PackageStatus.downloading ||
-            modelManager.stateOf(p).status == PackageStatus.queued;
-        final package =
-            modelManager.requiredPackages
-                .where(
-                  (p) => modelManager.stateOf(p).status != PackageStatus.ready,
-                )
-                .firstOrNull ??
-            allPackages
-                .where(
-                  (p) =>
-                      !modelManager.requiredPackages.contains(p) && active(p),
-                )
-                .firstOrNull;
-        if (selftestMode || package == null) return const SizedBox.shrink();
-        final state = modelManager.stateOf(package);
-        if (state.status == PackageStatus.checking) {
-          return const SizedBox.shrink();
-        }
-        final typography = MacosTheme.of(context).typography;
-        final percent = (state.received * 100 / package.size).floor();
-        final name = package.title;
-        final text = switch (state.status) {
-          PackageStatus.downloading => '$name: $percent%',
-          PackageStatus.queued => '$name: в очереди',
-          PackageStatus.failed => '$name: не скачалось',
-          _ => '$name: не скачано',
-        };
-        final isActive = active(package);
-        // Отступы вокруг нижней зоны боковой панели задаёт macos_ui (16 pt).
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              text,
-              style: typography.callout.copyWith(
-                color: secondaryLabel(context),
-              ),
-            ),
-            const SizedBox(height: Gap.tiny),
-            ProgressBar(value: state.received * 100 / package.size, height: 4),
-            if (!isActive &&
-                modelManager.requiredPackages.contains(package)) ...[
-              const SizedBox(height: Gap.related),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: PushButton(
-                  controlSize: ControlSize.small,
-                  secondary: true,
-                  onPressed: modelManager.start,
-                  child: const Text('Продолжить загрузку'),
+    final typography = MacosTheme.of(context).typography;
+    final state = modelManager.stateOf(package);
+    final percent = (state.received * 100 / package.size).floor().clamp(0, 100);
+    final active = state.status == PackageStatus.downloading || state.status == PackageStatus.queued;
+    final summary = !modelManager.requiredPackages.contains(package) || package == modelManager.summaryPackage;
+    final name = summary ? summaryModelChoice.effective.name : package.title;
+    final note = switch (state.status) {
+      PackageStatus.failed => 'Загрузка прервалась',
+      _ when !active => 'Загрузка на паузе',
+      _ when summary && modelManager.transcriptionReady => 'Заметки появятся после загрузки, расшифровка уже работает',
+      _ => 'Запись заработает после загрузки',
+    };
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(Gap.related, Gap.tiny, Gap.related, Gap.tiny),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: typography.subheadline.copyWith(fontWeight: FontWeight.w600),
                 ),
               ),
+              Text(
+                state.status == PackageStatus.queued && state.received == 0 ? 'в очереди' : '$percent %',
+                style: typography.subheadline.copyWith(color: secondaryLabel(context)),
+              ),
             ],
+          ),
+          const SizedBox(height: Gap.tiny),
+          ProgressBar(value: state.received * 100 / package.size, height: 4),
+          const SizedBox(height: Gap.tiny),
+          Text(note, style: typography.callout.copyWith(color: secondaryLabel(context))),
+          if (!active && modelManager.requiredPackages.contains(package)) ...[
+            const SizedBox(height: Gap.related),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: PushButton(
+                controlSize: ControlSize.small,
+                secondary: true,
+                onPressed: modelManager.start,
+                child: const Text('Продолжить загрузку'),
+              ),
+            ),
           ],
-        );
-      },
+        ],
+      ),
     );
   }
 }
@@ -1312,4 +1833,25 @@ class _ModelDownloadStatus extends StatelessWidget {
 /// Сигнал без значения: «начать переименование» из строки меню.
 class _Signal extends ChangeNotifier {
   void fire() => notifyListeners();
+}
+
+/// «Спросить», пока чат не работает: встреч ещё нет или модель не скачана.
+class _ChatUnavailable extends StatelessWidget {
+  const _ChatUnavailable({required this.reason, required this.noMeetings});
+
+  final String reason;
+  final bool noMeetings;
+
+  @override
+  Widget build(BuildContext context) {
+    final model = summaryModelChoice.external != null ? 'Модель' : summaryModelChoice.name;
+    return EmptyState(
+      icon: CupertinoIcons.chat_bubble,
+      title: 'Здесь можно спросить о своих встречах',
+      text: noMeetings
+          ? 'Когда запишете хотя бы одну встречу, спросите, например: «Какие задачи на мне?» — '
+              '$model ответит и покажет, откуда взяла ответ.'
+          : reason,
+    );
+  }
 }

@@ -30,6 +30,10 @@ Color secondaryLabel(BuildContext context) => MacosColors.secondaryLabelColor.re
 Color tertiaryLabel(BuildContext context) => MacosColors.tertiaryLabelColor.resolveFrom(context);
 bool isDark(BuildContext context) => MacosTheme.brightnessOf(context) == Brightness.dark;
 
+/// Цвет подсказки в поле ввода. Системный macos_ui пересчитывает по светлой теме,
+/// и в тёмной подсказка почти не видна; готовый Color поле не пересчитывает.
+TextStyle placeholderStyle(BuildContext context) => TextStyle(color: Color(tertiaryLabel(context).toARGB32()));
+
 /// Скруглённая группа с тонкой рамкой — как блоки в «Системных настройках».
 class GroupBox extends StatelessWidget {
   const GroupBox({super.key, required this.child, this.padding = const EdgeInsets.all(Gap.small)});
@@ -144,44 +148,56 @@ class ActivityRow extends StatelessWidget {
   }
 }
 
-/// Индикатор уровня канала: подпись слева, полоса, значение в дБ справа.
+/// Индикатор уровня канала: подпись сверху, под ней полоса из делений — зелёных по громкости.
 class LevelMeter extends StatelessWidget {
-  const LevelMeter({super.key, required this.icon, required this.label, required this.db});
+  const LevelMeter({super.key, required this.label, required this.db});
 
-  final IconData icon;
   final String label;
 
   /// null — канал не пишется; −120 и ниже — тишина.
   final double? db;
 
+  static const _segments = 24;
+
   @override
   Widget build(BuildContext context) {
     final typography = MacosTheme.of(context).typography;
-    final value = db == null ? 0.0 : ((db!.clamp(-60.0, 0.0) + 60) / 60 * 100);
-    final active = db != null && db! > -50;
-    return Row(
-      children: [
-        MacosIcon(icon, size: 15, color: secondaryLabel(context)),
-        const SizedBox(width: Gap.related),
-        SizedBox(width: 200, child: Text(label, overflow: TextOverflow.ellipsis, style: typography.body)),
-        const SizedBox(width: Gap.small),
-        Expanded(
-          child: ProgressBar(
-            value: value,
-            height: 6,
-            trackColor: active ? MacosColors.systemGreenColor.resolveFrom(context) : tertiaryLabel(context),
+    final fraction = db == null ? 0.0 : (db!.clamp(-60.0, 0.0) + 60) / 60;
+    final lit = db != null && db! > -50 ? (fraction * _segments).ceil() : 0;
+    final on = MacosColors.systemGreenColor.resolveFrom(context);
+    final off = isDark(context) ? const Color(0x24FFFFFF) : const Color(0x14000000);
+    return Semantics(
+      label: label,
+      value: db == null ? 'не пишется' : (db! <= -100 ? 'тишина' : '${db!.round()} дБ'),
+      excludeSemantics: true,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: typography.callout.copyWith(color: secondaryLabel(context)),
           ),
-        ),
-        const SizedBox(width: Gap.small),
-        SizedBox(
-          width: 56,
-          child: Text(
-            db == null ? '—' : (db! <= -100 ? 'тишина' : '${db!.round()} дБ'),
-            textAlign: TextAlign.right,
-            style: typography.callout.copyWith(color: secondaryLabel(context), fontFeatures: const [FontFeature.tabularFigures()]),
+          const SizedBox(height: Gap.tiny + 2),
+          Row(
+            children: [
+              for (var i = 0; i < _segments; i++) ...[
+                if (i > 0) const SizedBox(width: 3),
+                Expanded(
+                  child: Container(
+                    height: 5,
+                    decoration: BoxDecoration(
+                      color: i < lit ? on : off,
+                      borderRadius: BorderRadius.circular(1.5),
+                    ),
+                  ),
+                ),
+              ],
+            ],
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 }
@@ -447,4 +463,219 @@ MacosThemeData withEmojiFallback(MacosThemeData theme) {
       caption2: e(t.caption2),
     ),
   );
+}
+
+/// Красная кнопка действия, которое что-то прекращает или удаляет («Остановить», «Удалить»).
+/// У PushButton из macos_ui цвет фона — по акцентному цвету темы, а не по `color`.
+class DestructiveButton extends StatelessWidget {
+  const DestructiveButton({super.key, required this.onPressed, required this.child, this.controlSize = ControlSize.large});
+
+  final VoidCallback? onPressed;
+  final Widget child;
+  final ControlSize controlSize;
+
+  @override
+  Widget build(BuildContext context) => MacosTheme(
+        data: MacosTheme.of(context).copyWith(accentColor: AccentColor.red),
+        child: PushButton(controlSize: controlSize, onPressed: onPressed, child: child),
+      );
+}
+
+/// Окно подтверждения с красной главной кнопкой («Удалить», «Сбросить»): MacosAlertDialog
+/// принимает только PushButton, а его цвет macos_ui берёт из акцентного цвета темы.
+/// «1 вопрос», «3 вопроса», «5 вопросов».
+String plural(int n, String one, String few, String many) {
+  final word = n % 10 == 1 && n % 100 != 11
+      ? one
+      : (n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? few : many);
+  return '$n $word';
+}
+
+class DestructiveDialog extends StatelessWidget {
+  const DestructiveDialog({super.key, required this.child});
+
+  final MacosAlertDialog child;
+
+  @override
+  Widget build(BuildContext context) => MacosTheme(
+        data: MacosTheme.of(context).copyWith(accentColor: AccentColor.red),
+        child: child,
+      );
+}
+
+/// Время в тексте («31:05») — синяя метка; по щелчку слушать запись с этого места.
+/// Без [onTap] — просто метка: звука нет или слушать неоткуда.
+class TimeChip extends StatefulWidget {
+  const TimeChip(this.text, {super.key, this.onTap, this.semanticLabel, this.maxWidth});
+
+  final String text;
+  final VoidCallback? onTap;
+
+  /// Что делает щелчок — для VoiceOver; по умолчанию «Слушать с [text]».
+  final String? semanticLabel;
+
+  /// Не шире — длинная подпись (название встречи) обрезается многоточием.
+  final double? maxWidth;
+
+  @override
+  State<TimeChip> createState() => _TimeChipState();
+}
+
+class _TimeChipState extends State<TimeChip> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = MacosTheme.of(context);
+    final alpha = (isDark(context) ? 0.25 : 0.12) + (_hovered ? 0.1 : 0);
+    final chip = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+      decoration: BoxDecoration(
+        color: theme.primaryColor.withValues(alpha: alpha),
+        borderRadius: BorderRadius.circular(4),
+      ),
+      constraints: widget.maxWidth == null ? null : BoxConstraints(maxWidth: widget.maxWidth!),
+      child: Text(
+        widget.text,
+        softWrap: false,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: theme.typography.subheadline.copyWith(
+          color: theme.primaryColor,
+          fontFeatures: const [FontFeature.tabularFigures()],
+        ),
+      ),
+    );
+    final onTap = widget.onTap;
+    if (onTap == null) return chip;
+    return Semantics(
+      button: true,
+      label: widget.semanticLabel ?? 'Слушать с ${widget.text}',
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(onTap: onTap, child: chip),
+      ),
+    );
+  }
+}
+
+/// Серая метка: участник встречи, ответственный за задачу.
+class TagChip extends StatelessWidget {
+  const TagChip(this.text, {super.key});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+        decoration: BoxDecoration(
+          color: isDark(context) ? const Color(0x1FFFFFFF) : const Color(0x0F000000),
+          borderRadius: BorderRadius.circular(5),
+        ),
+        child: Text(
+          text,
+          softWrap: false,
+          style: MacosTheme.of(context).typography.callout.copyWith(color: secondaryLabel(context)),
+        ),
+      );
+}
+
+/// Пустой экран по центру: значок, заголовок, пояснение и, если есть, действие под ним —
+/// «Запишите первую встречу», «Задач пока нет».
+class EmptyState extends StatelessWidget {
+  const EmptyState({super.key, required this.icon, required this.title, this.text, this.children = const []});
+
+  final IconData icon;
+  final String title;
+  final String? text;
+
+  /// Под пояснением: кнопка, поле, сноска.
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final typography = MacosTheme.of(context).typography;
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(Gap.group),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 380),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              MacosIcon(icon, size: 30, color: tertiaryLabel(context)),
+              const SizedBox(height: Gap.small),
+              Text(title, textAlign: TextAlign.center, style: typography.title3.copyWith(fontWeight: FontWeight.w600)),
+              if (text case final text?) ...[
+                const SizedBox(height: Gap.related),
+                Text(text, textAlign: TextAlign.center, style: typography.callout.copyWith(color: secondaryLabel(context))),
+              ],
+              if (children.isNotEmpty) const SizedBox(height: Gap.small),
+              ...children,
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Сноска под пустым экраном: мелко и серым, по центру.
+class EmptyStateNote extends StatelessWidget {
+  const EmptyStateNote(this.text, {super.key});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+        padding: const EdgeInsets.only(top: Gap.small),
+        child: Text(
+          text,
+          textAlign: TextAlign.center,
+          style: MacosTheme.of(context).typography.caption1.copyWith(color: secondaryLabel(context)),
+        ),
+      );
+}
+
+/// Ссылка в тексте цветом акцента: «Открыть «Мои задачи»». При наведении — подчёркнута.
+class LinkButton extends StatefulWidget {
+  const LinkButton(this.text, {super.key, required this.onPressed});
+
+  final String text;
+  final VoidCallback onPressed;
+
+  @override
+  State<LinkButton> createState() => _LinkButtonState();
+}
+
+class _LinkButtonState extends State<LinkButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = MacosTheme.of(context);
+    return Semantics(
+      button: true,
+      label: widget.text,
+      excludeSemantics: true,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          onTap: widget.onPressed,
+          child: Text(
+            widget.text,
+            style: theme.typography.body.copyWith(
+              color: theme.primaryColor,
+              decoration: _hovered ? TextDecoration.underline : null,
+              decorationColor: theme.primaryColor,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

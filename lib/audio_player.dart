@@ -135,14 +135,15 @@ Duration? parseTimestamp(String stamp) {
   return Duration(seconds: parts.fold(0, (sum, p) => sum * 60 + p!));
 }
 
-/// Полоска плеера: ▶︎/❚❚, текущее время, дорожка-«волна», длительность, скорость.
+/// Полоска плеера внизу встречи: ▶︎/❚❚, текущее время, дорожка-«волна», длительность, скорость.
+/// «Сохранить запись…» — в меню ⋯ встречи.
 class AudioPlayerBar extends StatelessWidget {
-  const AudioPlayerBar({super.key, required this.audio, this.onSave});
+  const AudioPlayerBar({super.key, required this.audio, this.marks = const []});
 
   final MeetingAudio audio;
 
-  /// «Сохранить запись…» — выгрузить звук файлом; null — кнопки нет.
-  final VoidCallback? onSave;
+  /// Моменты пометок — оранжевыми чёрточками над дорожкой.
+  final List<Duration> marks;
 
   @override
   Widget build(BuildContext context) {
@@ -154,45 +155,53 @@ class AudioPlayerBar extends StatelessWidget {
     return ListenableBuilder(
       listenable: audio,
       builder: (context, _) {
-        return GroupBox(
-          padding: const EdgeInsets.symmetric(horizontal: Gap.small, vertical: Gap.tiny),
+        return Container(
+          height: 52,
+          padding: const EdgeInsets.symmetric(horizontal: Gap.group),
+          decoration: BoxDecoration(
+            border: Border(top: BorderSide(color: MacosTheme.of(context).dividerColor)),
+          ),
           child: Row(
             children: [
+              // Круглая кнопка цвета акцента, как в макете: заметна у края окна.
               MacosTooltip(
                 message: audio.playing ? 'Пауза' : 'Слушать запись',
-                child: MacosIconButton(
-                  semanticLabel: audio.playing ? 'Пауза' : 'Слушать запись',
-                  icon: MacosIcon(
-                    audio.playing ? CupertinoIcons.pause_fill : CupertinoIcons.play_fill,
-                    size: 18,
-                    color: theme.primaryColor,
+                child: Semantics(
+                  button: true,
+                  label: audio.playing ? 'Пауза' : 'Слушать запись',
+                  excludeSemantics: true,
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      onTap: audio.toggle,
+                      child: Container(
+                        width: 28,
+                        height: 28,
+                        decoration: BoxDecoration(color: theme.primaryColor, shape: BoxShape.circle),
+                        alignment: Alignment.center,
+                        child: Padding(
+                          // Треугольник «играть» визуально левее центра.
+                          padding: EdgeInsets.only(left: audio.playing ? 0 : 2),
+                          child: MacosIcon(
+                            audio.playing ? CupertinoIcons.pause_fill : CupertinoIcons.play_fill,
+                            size: 14,
+                            color: MacosColors.white,
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
-                  boxConstraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                  padding: const EdgeInsets.all(4),
-                  onPressed: audio.toggle,
                 ),
               ),
-              const SizedBox(width: Gap.tiny),
+              const SizedBox(width: Gap.small),
+              // «31:05 / 47:00» — перед дорожкой.
               Text(formatPlayerTime(audio.position), style: timeStyle),
-              const SizedBox(width: Gap.small),
-              Expanded(child: WaveformSeekBar(audio: audio)),
-              const SizedBox(width: Gap.small),
+              Text(' / ', style: timeStyle),
               Text(formatPlayerTime(audio.duration), style: timeStyle),
               const SizedBox(width: Gap.small),
+              Expanded(child: WaveformSeekBar(audio: audio, marks: marks)),
+              const SizedBox(width: Gap.small),
               _RateButton(audio: audio),
-              if (onSave != null) ...[
-                const SizedBox(width: Gap.tiny),
-                MacosTooltip(
-                  message: 'Сохранить запись…',
-                  child: MacosIconButton(
-                    semanticLabel: 'Сохранить запись',
-                    icon: MacosIcon(CupertinoIcons.arrow_down_to_line, size: 16, color: secondaryLabel(context)),
-                    boxConstraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                    padding: const EdgeInsets.all(4),
-                    onPressed: onSave,
-                  ),
-                ),
-              ],
             ],
           ),
         );
@@ -210,9 +219,10 @@ String formatRate(double rate) {
 /// Дорожка-«волна», как у голосовых сообщений: столбики громкости, прослушанное — цветом
 /// акцента. Щелчок или перетаскивание — перемотка.
 class WaveformSeekBar extends StatelessWidget {
-  const WaveformSeekBar({super.key, required this.audio});
+  const WaveformSeekBar({super.key, required this.audio, this.marks = const []});
 
   final MeetingAudio audio;
+  final List<Duration> marks;
 
   static const height = 30.0;
 
@@ -244,6 +254,11 @@ class WaveformSeekBar extends StatelessWidget {
                 progress: progress.toDouble(),
                 played: MacosTheme.of(context).primaryColor,
                 rest: tertiaryLabel(context),
+                marks: [
+                  if (total > 0)
+                    for (final m in marks) (m.inMilliseconds / total).clamp(0.0, 1.0),
+                ],
+                markColor: MacosColors.systemOrangeColor.resolveFrom(context),
               ),
             ),
           ),
@@ -254,12 +269,23 @@ class WaveformSeekBar extends StatelessWidget {
 }
 
 class _WaveformPainter extends CustomPainter {
-  _WaveformPainter({required this.levels, required this.progress, required this.played, required this.rest});
+  _WaveformPainter({
+    required this.levels,
+    required this.progress,
+    required this.played,
+    required this.rest,
+    this.marks = const [],
+    this.markColor = const Color(0xFFFF9500),
+  });
 
   final List<double> levels;
   final double progress;
   final Color played;
   final Color rest;
+
+  /// Доли длины записи, где стоят пометки.
+  final List<double> marks;
+  final Color markColor;
 
   static const _bar = 3.0;
   static const _gap = 2.0;
@@ -288,11 +314,26 @@ class _WaveformPainter extends CustomPainter {
         paint,
       );
     }
+    // Пометки — чёрточкой во всю высоту дорожки поверх столбиков.
+    paint.color = markColor;
+    for (final m in marks) {
+      final x = (m * size.width).clamp(1.0, size.width - 1);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(Rect.fromLTWH(x - 1, 0, 2, size.height), const Radius.circular(1)),
+        paint,
+      );
+    }
   }
 
   @override
   bool shouldRepaint(_WaveformPainter old) =>
-      old.progress != progress || !identical(old.levels, levels) || old.played != played || old.rest != rest;
+      old.progress != progress ||
+      !identical(old.levels, levels) ||
+      old.played != played ||
+      old.rest != rest ||
+      old.markColor != markColor ||
+      old.marks.length != marks.length ||
+      old.marks.indexed.any((e) => e.$2 != marks[e.$1]);
 }
 
 /// Кнопка скорости «1×»; по щелчку над ней всплывает панель с вертикальным ползунком
@@ -446,9 +487,17 @@ class _RateLabelState extends State<_RateLabel> {
         child: Semantics(
           button: true,
           label: 'Скорость воспроизведения',
-          child: SizedBox(
-            width: width,
-            child: Text(formatRate(widget.rate), style: style, textAlign: TextAlign.center, softWrap: false),
+          // Кнопкой с тонкой рамкой, как на макетах.
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(5),
+              border: Border.all(color: theme.dividerColor),
+            ),
+            child: SizedBox(
+              width: width,
+              child: Text(formatRate(widget.rate), style: style, textAlign: TextAlign.center, softWrap: false),
+            ),
           ),
         ),
       ),

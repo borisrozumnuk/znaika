@@ -1,9 +1,12 @@
 import 'dart:io';
 
+import 'audio_retention.dart';
 import 'auto_export.dart';
+import 'chats.dart';
 import 'meetings.dart';
 import 'model_manager.dart';
 import 'note_templates.dart';
+import 'panel_layout.dart';
 import 'summarizer.dart';
 import 'summary_models.dart';
 import 'user_name.dart';
@@ -18,6 +21,11 @@ late final Directory appCacheDir;
 
 /// Встречи: папки в recordings и их индекс в znaika.sqlite.
 late final MeetingStore meetingStore;
+
+/// Чаты «Спросить»: файлы в chats (docs/adr/0021). Тесты подменяют его своим.
+ChatStore get chatStore => _chatStore ??= ChatStore(Directory('${appSupportDir.path}/chats'));
+set chatStore(ChatStore store) => _chatStore = store;
+ChatStore? _chatStore;
 
 /// Модели: проверка и загрузка при первом запуске.
 late final ModelManager modelManager;
@@ -38,6 +46,12 @@ final summaryModelChoice = SummaryModelChoice(File('${appSupportDir.path}/settin
 /// Автоэкспорт Markdown встреч в выбранную папку (Настройки…).
 final autoExport = AutoExport(File('${appSupportDir.path}/settings.json'));
 final noteTemplates = NoteTemplates(File('${appSupportDir.path}/settings.json'));
+
+/// Ширина и свёрнутость панелей окна.
+final panelLayout = PanelLayout(File('${appSupportDir.path}/settings.json'));
+
+/// Срок хранения звука встреч (Настройки → Основные).
+final audioRetention = AudioRetention(File('${appSupportDir.path}/settings.json'));
 
 /// «Ваше имя» (Настройки → Основные).
 final userName = UserName(File('${appSupportDir.path}/settings.json'));

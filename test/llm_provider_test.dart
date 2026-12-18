@@ -105,7 +105,7 @@ void main() {
           {'role': 'user', 'content': '[00:30] Анна: привет!'},
         ],
         'stream': false,
-        'max_tokens': 4096,
+        'max_tokens': 16384,
       });
       request.response.add(utf8.encode('{"choices":[{"message":{"content":"## Приветствие"}}]}'));
       await request.response.close();
@@ -136,7 +136,7 @@ void main() {
       await request.response.close();
     });
     final provider = OpenAiCompatibleProvider(url: url, model: 'test', apiKey: 'key123');
-    for (final (task, limit) in [(null, 32), (LlmTask.notes, 4096), (LlmTask.title, 128), (LlmTask.chat, 1024)]) {
+    for (final (task, limit) in [(null, 32), (LlmTask.notes, 16384), (LlmTask.title, 128), (LlmTask.chat, 1024)]) {
       requests.clear();
       if (task == null) {
         await provider.check();
@@ -146,6 +146,37 @@ void main() {
       expect(requests, hasLength(2));
       expect(requests.first.remove('max_tokens'), limit);
       expect(requests.last, {...requests.first, 'max_completion_tokens': limit});
+    }
+  });
+
+  test('большой предел заметок, отклонённый сервером, повторяется один раз с пределом сервера', () async {
+    final limits = <Object?>[];
+    var message = '';
+    server.listen((request) async {
+      final body = jsonDecode(await utf8.decodeStream(request)) as Map<String, dynamic>;
+      limits.add(body['max_tokens'] ?? body['max_completion_tokens']);
+      if (limits.length == 1) {
+        request.response
+          ..statusCode = 400
+          ..write(jsonEncode({'error': {'message': message}}));
+      } else {
+        request.response.write('{"choices":[{"message":{"content":"## Кратко"}}]}');
+      }
+      await request.response.close();
+    });
+    final provider = OpenAiCompatibleProvider(url: url, model: 'test');
+    for (final (text, limit) in [
+      ('max_tokens is too large: 16384. This model supports at most 4096 completion tokens, whereas you provided 16384.', 4096),
+      ('Invalid max_tokens value, the valid range of max_tokens is [1, 8192]', 8192),
+      ('max_tokens: 16384 > 8192, which is the maximum allowed number of output tokens', 8192),
+      ("This model's maximum context length is 8192 tokens. However, you requested 17000 tokens "
+          '(616 in the messages, 16384 in the completion).', 7576),
+      ('context window exceeded', 4096),
+    ]) {
+      limits.clear();
+      message = text;
+      expect(await provider.complete('текст', system: 'роль', task: LlmTask.notes), '## Кратко');
+      expect(limits, [16384, limit], reason: text);
     }
   });
 

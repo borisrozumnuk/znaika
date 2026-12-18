@@ -5,12 +5,14 @@ import 'dart:typed_data';
 
 import 'package:flutter/cupertino.dart';
 import 'package:macos_ui/macos_ui.dart';
+import 'package:macos_window_utils/widgets/macos_toolbar_passthrough.dart';
 import 'package:meet_capture/meet_capture.dart';
 
 import 'app_globals.dart';
 import 'echo_filter.dart';
 import 'live_transcriber.dart';
 import 'log.dart';
+import 'marks_ui.dart';
 import 'meeting_model.dart';
 import 'meeting_view.dart';
 import 'meetings.dart';
@@ -18,6 +20,7 @@ import 'summarizer.dart';
 import 'summary_models.dart';
 import 'transcriber.dart';
 import 'ui.dart';
+import 'window_shell.dart';
 
 /// Запись новой встречи: запись → расшифровка на лету → выжимка → заголовок.
 /// Управление записью снаружи экрана записи: пункт строки меню.
@@ -27,7 +30,22 @@ class RecorderController {
   /// Начать запись или остановить идущую. true — запись началась, false — остановлена,
   /// null — сейчас нельзя (запись запускается или встреча ещё обрабатывается).
   Future<bool?> toggle() => _toggle?.call() ?? Future.value(null);
+
+  void Function()? _mark;
+  void Function()? _pause;
+
+  /// «Пауза» или «Продолжить» идущей записи; записи нет — ничего.
+  void togglePause() => _pause?.call();
+
+  /// «Пометить момент» (⌃⌥M): пометка на текущее время записи; записи нет — ничего.
+  void mark() => _mark?.call();
+
+  /// Идущая запись для боковой панели и списка встреч; null — записи нет.
+  final status = ValueNotifier<RecordingStatus?>(null);
 }
+
+/// Идущая запись: вписанное название (null — не вписали), сколько идёт, на паузе ли.
+typedef RecordingStatus = ({String? title, String elapsed, String since, bool paused});
 
 /// Записанная встреча, которую осталось обработать: дорасшифровать, написать заметки
 /// и заголовок. Обрабатывается в фоне — экран записи сразу готов к следующей встрече.
@@ -58,8 +76,14 @@ class RecordedMeeting {
 /// идёт запись столько-то, уже распознанные реплики и черновик звучащей фразы.
 /// В приложении не используется.
 @visibleForTesting
-({Duration elapsed, String micDevice, List<Utterance> lines, PartialUtterance? partial, CaptureLevels levels})?
-    debugRecorderDemo;
+({
+  Duration elapsed,
+  String micDevice,
+  List<Utterance> lines,
+  PartialUtterance? partial,
+  CaptureLevels levels,
+  List<MeetingMark> marks,
+})? debugRecorderDemo;
 
 class RecorderPage extends StatefulWidget {
   const RecorderPage({
@@ -68,11 +92,15 @@ class RecorderPage extends StatefulWidget {
     required this.recording,
     required this.onRecorded,
     this.controller,
-    this.onAddTemplate,
+    this.onEditTemplates,
+    this.firstMeeting = false,
   });
 
-  /// «Добавить шаблон…» в списке шаблонов — настройки с новым шаблоном.
-  final VoidCallback? onAddTemplate;
+  /// Встреч ещё нет: пустой экран «Запишите первую встречу».
+  final bool firstMeeting;
+
+  /// «Изменить шаблоны…» в списке шаблонов — настройки на выбранном шаблоне.
+  final void Function(String templateId)? onEditTemplates;
 
   final RecorderController? controller;
 
@@ -108,6 +136,11 @@ class _RecorderPageState extends State<RecorderPage> {
   bool _micSpoke = false;
   DateTime? _autoStopAt;
 
+  /// Звук канала выключен: время идёт, вместо звука — тишина. Каждая запись начинается
+  /// с включённым звуком обоих каналов.
+  bool _micMuted = false;
+  bool _othersMuted = false;
+
   /// Расшифровка на лету работает — без неё тишину не отличить, автоостановки нет.
   bool _liveOk = false;
 
@@ -139,6 +172,9 @@ class _RecorderPageState extends State<RecorderPage> {
   /// переносятся в расшифровку (LiveTranscriber.finish).
   final _speakerNames = <String, String>{};
   ScrollController? _scroll;
+
+  /// Название встречи — можно вписать во время записи.
+  final _titleController = TextEditingController();
   String? _summaryStage;
   String? _summary;
   String? _error;
@@ -149,16 +185,23 @@ class _RecorderPageState extends State<RecorderPage> {
   void initState() {
     super.initState();
     widget.controller?._toggle = _toggle;
+    widget.controller?._mark = _addMark;
+    widget.controller?._pause = () => unawaited(_togglePause());
+    _titleController.addListener(_publishStatus);
     if (debugRecorderDemo case final demo?) {
       _recording = true;
       _startedAt = DateTime.now().subtract(demo.elapsed);
       _started = CaptureStarted(micDevice: demo.micDevice);
       _liveUtterances.addAll(demo.lines);
+      _marks.addAll(demo.marks);
       if (demo.partial case final p?) _partials[p.channel] = p;
       _levels = demo.levels;
       _systemHeard = true;
       // Строка «Идёт запись» в боковой панели.
-      WidgetsBinding.instance.addPostFrameCallback((_) => widget.recording.value = true);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        widget.recording.value = true;
+        _publishStatus();
+      });
     }
     // Самопроверка без UI: ZNAIKA_SELFTEST=N — записать N секунд, вывести итог и выйти.
     final selftest = int.tryParse(Platform.environment['ZNAIKA_SELFTEST'] ?? '');
@@ -379,7 +422,23 @@ class _RecorderPageState extends State<RecorderPage> {
     _partialSub?.cancel();
     _levelsSub?.cancel();
     _clock?.cancel();
+    _titleController.dispose();
+    _markCaption.dispose();
+    _markFocus.dispose();
     super.dispose();
+  }
+
+  /// С какого времени идёт запись: «09:30».
+  String get _since {
+    final start = _startedAt ?? DateTime.now();
+    return '${start.hour.toString().padLeft(2, '0')}:${start.minute.toString().padLeft(2, '0')}';
+  }
+
+  /// Боковая панель и список встреч показывают идущую запись.
+  void _publishStatus() {
+    final title = _titleController.text.trim();
+    widget.controller?.status.value =
+        _recording ? (title: title.isEmpty ? null : title, elapsed: _elapsed, since: _since, paused: _paused) : null;
   }
 
   Future<void> _start() async {
@@ -392,6 +451,8 @@ class _RecorderPageState extends State<RecorderPage> {
       _liveUtterances.clear();
       _speakerNames.clear();
       _partials.clear();
+      _marks.clear();
+      _editingMark = null;
     });
     try {
       // Папка и meeting.json с локальным временем начала.
@@ -438,15 +499,20 @@ class _RecorderPageState extends State<RecorderPage> {
       _autoStopAt = null;
       _systemHeard = false;
       _micSpoke = false;
+      _micMuted = false;
+      _othersMuted = false;
       _clock = Timer.periodic(const Duration(seconds: 1), (_) {
         setState(() {});
+        _publishStatus();
         _checkSilence();
       });
+      _titleController.clear();
       setState(() {
         _started = started;
         _recording = true;
       });
       widget.recording.value = true;
+      _publishStatus();
     } catch (e) {
       await _audioSub?.cancel();
       await _liveSub?.cancel();
@@ -528,6 +594,7 @@ class _RecorderPageState extends State<RecorderPage> {
         _levels = const CaptureLevels();
       });
       widget.recording.value = false;
+      _publishStatus();
     }
   }
 
@@ -592,7 +659,14 @@ class _RecorderPageState extends State<RecorderPage> {
     }
     final duration = _files.fold(0.0, (m, f) => f.seconds > m ? f.seconds : m);
     // Заголовок появится, когда будут заметки.
-    await widget.store.finish(Directory(dir), title: 'Новая встреча', durationSeconds: duration > 0 ? duration : null);
+    // Вписанное название — сразу; иначе его придумает модель вместе с заметками.
+    final typed = _titleController.text.trim();
+    _titleController.clear();
+    await widget.store.finish(
+      Directory(dir),
+      title: typed.isEmpty ? untitledMeeting : typed,
+      durationSeconds: duration > 0 ? duration : null,
+    );
     // Закроют приложение посреди обработки — при следующем запуске она продолжится.
     await widget.store.setProcessing(
       Directory(dir),
@@ -675,6 +749,16 @@ class _RecorderPageState extends State<RecorderPage> {
   }
 
   /// Пауза / продолжение записи. Устройства не останавливаются — пропускается звук.
+  /// Выключить или включить звук канала: свой микрофон ([mic]) или собеседников.
+  Future<void> _toggleMute({required bool mic}) async {
+    if (!_recording) return;
+    final muted = !(mic ? _micMuted : _othersMuted);
+    setState(() => mic ? _micMuted = muted : _othersMuted = muted);
+    if (debugRecorderDemo != null) return;
+    final ok = mic ? await MeetCapture.mute(mic: muted) : await MeetCapture.mute(system: muted);
+    logLine('${mic ? 'Микрофон' : 'Звук собеседников'} ${muted ? 'выключен' : 'включён'}: $ok');
+  }
+
   Future<void> _togglePause() async {
     if (!_recording || _busy) {
       logLine('Пауза: сейчас нельзя (запись: $_recording, занято: $_busy)');
@@ -688,6 +772,7 @@ class _RecorderPageState extends State<RecorderPage> {
         _paused = false;
         _heardSpeech();
       });
+      _publishStatus();
     } else {
       logLine('Запись на паузе: ${await MeetCapture.pause()}');
       _live?.pause();
@@ -697,6 +782,77 @@ class _RecorderPageState extends State<RecorderPage> {
         _autoStopAt = null;
         _partials.clear();
       });
+      _publishStatus();
+    }
+  }
+
+  /// Пометки этой записи — сразу в meeting.json, чтобы пережить и закрытие приложения.
+  final _marks = <MeetingMark>[];
+
+  /// Пометка, у которой сейчас вписывают подпись; [_editingNew] — только что поставленная.
+  int? _editingMark;
+  bool _editingNew = false;
+  final _markCaption = TextEditingController();
+  final _markFocus = FocusNode();
+
+  /// «Пометить момент»: пометка на текущее время записи, сразу — поле подписи.
+  void _addMark() {
+    if (!_recording || !mounted) return;
+    _saveMarkCaption();
+    setState(() {
+      _marks.add((at: _recordedFor, text: ''));
+      _editingMark = _marks.length - 1;
+      _editingNew = true;
+      _markCaption.clear();
+    });
+    _persistMarks();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _markFocus.requestFocus());
+  }
+
+  /// Подпись вписана (↩ или щелчок мимо) — в пометку.
+  void _saveMarkCaption() {
+    final i = _editingMark;
+    if (i == null || i >= _marks.length) return;
+    setState(() {
+      _marks[i] = (at: _marks[i].at, text: _markCaption.text.trim());
+      _editingMark = null;
+    });
+    _persistMarks();
+  }
+
+  /// Щелчок по пометке — правка её подписи.
+  void _editMark(int i) {
+    _saveMarkCaption();
+    if (i >= _marks.length) return;
+    setState(() {
+      _editingMark = i;
+      _editingNew = false;
+      _markCaption.text = _marks[i].text;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) => _markFocus.requestFocus());
+  }
+
+  /// Крестик или «Удалить пометку».
+  void _deleteMark(int i) {
+    if (i >= _marks.length) return;
+    setState(() {
+      _marks.removeAt(i);
+      _editingMark = switch (_editingMark) {
+        final e? when e == i => null,
+        final e? when e > i => e - 1,
+        final e => e,
+      };
+    });
+    _persistMarks();
+  }
+
+  void _persistMarks() {
+    final dir = _recordingDir;
+    if (dir == null || debugRecorderDemo != null) return;
+    try {
+      widget.store.setMarks(Directory(dir), _marks);
+    } on FileSystemException catch (e) {
+      logLine('Пометки не сохранились: $e');
     }
   }
 
@@ -720,101 +876,342 @@ class _RecorderPageState extends State<RecorderPage> {
 
   @override
   Widget build(BuildContext context) {
+    // Ширина нужна полосе окна: её кнопки не должны уходить в меню «»» узкого окна.
+    return LayoutBuilder(builder: (context, constraints) => _scaffold(context, constraints.maxWidth));
+  }
+
+  Widget _scaffold(BuildContext context, double width) {
     return MacosScaffold(
-      toolBar: const ToolBar(title: Text('Новая встреча'), titleWidth: 300),
+      // Во время записи название, часы и кнопки — в полосе окна, как заголовок у разделов.
+      toolBar: _recording
+          ? _recordingToolBar(context, width)
+          : const ToolBar(decoration: BoxDecoration(border: Border())),
       children: [
         ContentArea(
           builder: (context, scrollController) {
             _scroll = scrollController;
-            return PageContent(controller: scrollController, children: _content(context));
+            if (!_recording) return _idle(context);
+            final marks = RecordingMarksPanel(
+              marks: _marks,
+              editing: _editingMark,
+              caption: _markCaption,
+              focusNode: _markFocus,
+              model: summaryModelChoice.external != null ? 'Модель' : summaryModelChoice.name,
+              onMark: _busy ? null : _addMark,
+              onCaptionDone: _saveMarkCaption,
+              onEdit: _editMark,
+              onDelete: _deleteMark,
+              editingNew: _editingNew,
+              inline: width < _marksColumnMin,
+            );
+            final header = Padding(
+              padding: const EdgeInsets.fromLTRB(Gap.group, Gap.tiny, Gap.group, Gap.group),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: _content(context)),
+            );
+            // Узко для колонки — пометки над расшифровкой, всё одной прокруткой.
+            if (width < _marksColumnMin) {
+              return ListView(
+                controller: scrollController,
+                children: [
+                  header,
+                  Container(height: 1, color: MacosTheme.of(context).dividerColor),
+                  Padding(
+                    padding: const EdgeInsets.all(Gap.group),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [marks, const SizedBox(height: Gap.group), ..._liveTranscript(context)],
+                    ),
+                  ),
+                ],
+              );
+            }
+            // Сверху на всю ширину — шапка и уровни; под чертой — расшифровка и справа «Пометки».
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                header,
+                Container(height: 1, color: MacosTheme.of(context).dividerColor),
+                Expanded(
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(
+                        child: ListView(
+                          controller: scrollController,
+                          padding: const EdgeInsets.all(Gap.group),
+                          children: _liveTranscript(context),
+                        ),
+                      ),
+                      marks,
+                    ],
+                  ),
+                ),
+              ],
+            );
           },
         ),
       ],
     );
   }
 
-  List<Widget> _content(BuildContext context) {
+  /// Колонка «Пометки» справа — с такой ширины экрана записи; уже — пометки над расшифровкой.
+  static const _marksColumnMin = 640.0;
+
+  /// Полоса окна уже — «Пауза» и «Остановить» без подписей, только значками.
+  static const _compactControls = 600.0;
+
+  /// Записи нет: «Новая встреча» с «Начать запись» и шаблоном заметок, не запустилась —
+  /// почему и «Начать запись» ещё раз, или встреч ещё нет — «Запишите первую встречу».
+  Widget _idle(BuildContext context) {
+    if (_busy) return const Center(child: ActivityRow('Запускаю запись…'));
+    final external = summaryModelChoice.external != null;
+    final downloading = !external && !summaryModelChoice.ready;
+    return EmptyState(
+      icon: CupertinoIcons.mic,
+      title: widget.firstMeeting ? 'Запишите первую встречу' : 'Новая встреча',
+      text: external
+          ? 'Znaika запишет вас и собеседников и расшифрует разговор на этом Mac. '
+              'Заметки по тексту напишет внешняя модель.'
+          : 'Znaika запишет вас и собеседников, расшифрует разговор и напишет заметки. Всё — на этом Mac.',
+      children: [
+        if (_error != null) ...[
+          Callout(kind: CalloutKind.error, text: _error!),
+          const SizedBox(height: Gap.small),
+        ],
+        MacosTooltip(
+          message: 'Начать запись · ⌃⌥R',
+          child: PushButton(
+            controlSize: ControlSize.large,
+            onPressed: _processing ? null : _start,
+            child: const Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                MacosIcon(CupertinoIcons.circle_fill, size: 8, color: MacosColors.white),
+                SizedBox(width: 6),
+                Text('Начать запись'),
+                SizedBox(width: 6),
+                Text('⌃⌥R', style: TextStyle(color: Color(0xB3FFFFFF))),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: Gap.group),
+        // Шаблон — до начала записи; по ходу его можно сменить в шапке записи.
+        Wrap(
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: Gap.small,
+          runSpacing: Gap.tiny,
+          children: [
+            Text('Шаблон заметок', style: MacosTheme.of(context).typography.body.copyWith(color: secondaryLabel(context))),
+            _templatePicker(),
+          ],
+        ),
+        if (downloading)
+          EmptyStateNote(
+            '${summaryModelChoice.name} ещё скачивается — расшифровка заработает сразу, '
+            'а заметки появятся, когда загрузка закончится.',
+          ),
+      ],
+    );
+  }
+
+  /// Шаблон заметок этой записи; во время записи запоминается в папке встречи.
+  Widget _templatePicker() => NoteTemplatePicker(
+        selectedId: _templateId,
+        onEditTemplates: widget.onEditTemplates,
+        onChanged: _busy
+            ? null
+            : (template) {
+                final dir = _recordingDir;
+                if (_recording && dir != null) widget.store.setNoteTemplate(Directory(dir), template.id);
+                setState(() => _templateId = template.id);
+              },
+      );
+
+  /// Во время записи в полосе окна: название (можно вписать), часы, «Пауза» и «Остановить».
+  ToolBar _recordingToolBar(BuildContext context, double width) {
     final typography = MacosTheme.of(context).typography;
+    final titleStyle = typography.title1.copyWith(fontSize: 20);
+    return ToolBar(
+      // Вся полоса — заголовок: часы и кнопки в одном ряду с названием, сжимается только
+      // название. Отдельные кнопки полосы в узком окне ушли бы в меню «»».
+      titleWidth: math.max(0, width - pageTitleInset - Gap.related - 1),
+      height: pageBandHeight,
+      padding: const EdgeInsets.fromLTRB(pageTitleInset, 4, Gap.related, 4),
+      decoration: const BoxDecoration(border: Border()),
+      // Название — заголовком, как у встречи: подсказка «Без названия» серая, рядом карандаш.
+      title: Row(
+        children: [
+          Expanded(
+            child: MacosToolbarPassthrough(
+              child: Row(
+                children: [
+                  Flexible(
+              child: IntrinsicWidth(
+                child: MacosTextField(
+                  controller: _titleController,
+                  placeholder: untitledMeeting,
+                  style: titleStyle,
+                  // Свой цвет подсказки: системный поле пересчитывает заново, и в тёмной теме
+                  // он выходит светлотемным — почти чёрным. Обычный Color поле не пересчитывает.
+                  placeholderStyle: titleStyle.copyWith(color: Color(tertiaryLabel(context).toARGB32())),
+                  decoration: const BoxDecoration(),
+                  focusedDecoration: const BoxDecoration(),
+                  padding: EdgeInsets.zero,
+                  maxLines: 1,
+                ),
+              ),
+            ),
+                  const SizedBox(width: Gap.related),
+                  MacosIcon(CupertinoIcons.pencil, size: 13, color: tertiaryLabel(context)),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: Gap.small),
+          MacosToolbarPassthrough(child: _recordingControls(context, compact: width < _compactControls)),
+        ],
+      ),
+    );
+  }
+
+  /// Часы, «Пауза» и «Остановить»; [compact] — кнопки только значками.
+  Widget _recordingControls(BuildContext context, {required bool compact}) {
+    final typography = MacosTheme.of(context).typography;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        // На паузе часы серые и мягко мигают раз в секунду — как в «Диктофоне».
+        AnimatedOpacity(
+          duration: const Duration(milliseconds: 400),
+          opacity: _paused && DateTime.now().second.isOdd ? 0.35 : 1,
+          child: Text(
+            _elapsed,
+            style: typography.largeTitle.copyWith(
+              fontWeight: FontWeight.w300,
+              fontFeatures: const [FontFeature.tabularFigures()],
+              color: _paused ? tertiaryLabel(context) : null,
+            ),
+          ),
+        ),
+        const SizedBox(width: Gap.small),
+        MacosTooltip(
+          message: _paused ? 'Продолжить запись' : 'Пауза: звук не пишется, часы стоят',
+          child: PushButton(
+            controlSize: ControlSize.regular,
+            secondary: true,
+            onPressed: _busy ? null : _togglePause,
+            child: Semantics(
+              label: _paused ? 'Продолжить' : 'Пауза',
+              excludeSemantics: true,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  MacosIcon(
+                    _paused ? CupertinoIcons.play_fill : CupertinoIcons.pause_fill,
+                    size: 11,
+                    color: MacosTheme.of(context).typography.body.color,
+                  ),
+                  if (!compact) ...[const SizedBox(width: 5), Text(_paused ? 'Продолжить' : 'Пауза')],
+                ],
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: Gap.related),
+        MacosTooltip(
+          message: 'Остановить запись · ⌃⌥R',
+          child: DestructiveButton(
+            onPressed: _busy ? null : _stopAndFinish,
+            child: Semantics(
+              label: 'Остановить',
+              excludeSemantics: true,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const MacosIcon(CupertinoIcons.stop_fill, size: 10, color: MacosColors.white),
+                  if (!compact) ...[const SizedBox(width: 5), const Text('Остановить')],
+                ],
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: Gap.small),
+      ],
+    );
+  }
+
+  /// Под полосой окна: с какого времени идёт запись, шаблон заметок и подсказка о названии.
+  List<Widget> _recordingHeader(BuildContext context) {
+    final typography = MacosTheme.of(context).typography;
+    final start = _startedAt ?? DateTime.now();
+    final since = '${start.hour.toString().padLeft(2, '0')}:${start.minute.toString().padLeft(2, '0')}';
+    final secondary = typography.body.copyWith(color: secondaryLabel(context));
+    final model = summaryModelChoice.external != null ? 'Модель' : summaryModelChoice.name;
+    return [
+      Wrap(
+        spacing: Gap.small,
+        runSpacing: Gap.tiny,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Text.rich(
+            TextSpan(
+              style: secondary,
+              children: [
+                TextSpan(text: '${formatMeetingTime(start).split(',').first}, с $since · '),
+                TextSpan(
+                  text: _paused ? 'на паузе' : 'идёт запись',
+                  style: _paused ? TextStyle(color: MacosColors.systemOrangeColor.resolveFrom(context)) : null,
+                ),
+              ],
+            ),
+          ),
+          _templatePicker(),
+        ],
+      ),
+      const SizedBox(height: Gap.tiny),
+      Text(
+        'Название и заметки $model напишет после остановки — или введите название сами',
+        style: typography.callout.copyWith(color: tertiaryLabel(context)),
+      ),
+    ];
+  }
+
+  List<Widget> _content(BuildContext context) {
     final micDevice = _started?.micDevice;
     final othersSilent = othersSilentHint(
-      recording: _recording && !_paused,
+      recording: _recording && !_paused && !_othersMuted,
       recordedFor: _recordedFor,
       micSpoke: _micSpoke,
       systemHeard: _systemHeard,
     );
-    final (title, subtitle) = switch ((_recording, _busy, _processing)) {
-      (true, _, _) when _paused => ('Пауза', 'Звук не записывается'),
-      (true, _, _) => ('Идёт запись', micDevice != null ? 'Микрофон: $micDevice' : 'Системный звук и микрофон'),
-      (false, true, _) => ('Подготовка…', 'Запускаю запись'),
-      (false, false, true) => ('Обработка встречи', 'Распознавание речи на этом Mac'),
-      _ when summaryModelChoice.external != null =>
-        ('Начать запись', 'Звук остается на Mac. После остановки текст получит внешняя модель.'),
-      _ => ('Начать запись', 'Звук собеседников и ваш микрофон. Все остается на этом Mac.'),
-    };
-
     return [
+      ..._recordingHeader(context),
+      const SizedBox(height: Gap.small),
+      // Два канала рядом: собеседники — системный звук, вы — микрофон. Слева у каждого —
+      // кнопка, которая выключает его звук.
       Row(
         children: [
-          RecordButton(
-            recording: _recording,
-            onPressed: (_busy || _processing) ? null : (_recording ? _stopAndFinish : _start),
-          ),
+          MuteButton(mic: false, muted: _othersMuted, onPressed: _busy ? null : () => _toggleMute(mic: false)),
           const SizedBox(width: Gap.small),
-          if (_recording) ...[
-            PauseButton(paused: _paused, onPressed: _busy ? null : _togglePause),
-            const SizedBox(width: Gap.small),
-          ],
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(title, style: typography.title2),
-                const SizedBox(height: Gap.line),
-                Text(subtitle, style: typography.body.copyWith(color: secondaryLabel(context))),
-              ],
+            child: LevelMeter(
+              label: _othersMuted ? '$othersLabel · звук выключен' : '$othersLabel · системный звук',
+              db: _recording && !_paused && !_othersMuted ? _levels.system : null,
             ),
           ),
-          // На паузе часы серые и мягко мигают раз в секунду — как в «Диктофоне».
-          AnimatedOpacity(
-            duration: const Duration(milliseconds: 400),
-            opacity: _paused && DateTime.now().second.isOdd ? 0.35 : 1,
-            child: Text(
-              _elapsed,
-              style: typography.largeTitle.copyWith(
-                fontWeight: FontWeight.w300,
-                fontFeatures: const [FontFeature.tabularFigures()],
-                color: _recording && !_paused ? null : tertiaryLabel(context),
-              ),
+          const SizedBox(width: Gap.group + Gap.small),
+          MuteButton(mic: true, muted: _micMuted, onPressed: _busy ? null : () => _toggleMute(mic: true)),
+          const SizedBox(width: Gap.small),
+          Expanded(
+            child: LevelMeter(
+              label: _micMuted ? 'Вы · микрофон выключен' : 'Вы · ${micDevice ?? 'микрофон'}',
+              db: _recording && !_paused && !_micMuted ? _levels.mic : null,
             ),
           ),
         ],
       ),
-      const SizedBox(height: Gap.group),
-      GroupBox(
-        child: Column(
-          children: [
-            LevelMeter(icon: CupertinoIcons.speaker_2, label: othersLabel, db: _recording && !_paused ? _levels.system : null),
-            const SizedBox(height: Gap.small),
-            LevelMeter(icon: CupertinoIcons.mic, label: meLabel, db: _recording && !_paused ? _levels.mic : null),
-          ],
-        ),
-      ),
-      // Шаблон для заметок, которые напишутся после записи (docs/adr/0017).
-      // Шаблон для заметок этой записи — до начала и во время записи (docs/adr/0017).
-      if (_recording || !_processing) ...[
-        const SizedBox(height: Gap.small),
-        NoteTemplatePicker(
-          selectedId: _templateId,
-          onAddTemplate: widget.onAddTemplate,
-          onChanged: _busy
-              ? null
-              : (template) {
-                  final dir = _recordingDir;
-                  if (_recording && dir != null) widget.store.setNoteTemplate(Directory(dir), template.id);
-                  setState(() => _templateId = template.id);
-                },
-        ),
-      ],
       if (othersSilent) ...[
         const SizedBox(height: Gap.small),
         Callout(
@@ -846,21 +1243,6 @@ class _RecorderPageState extends State<RecorderPage> {
           ),
         ),
       ],
-      if (_recording) ...[
-        const SizedBox(height: Gap.group),
-        const SectionHeader('Расшифровка'),
-        // Эхо собеседников в микрофоне скрывается на лету; если «оригинал» ещё
-        // не распознан, реплика видна и исчезнет, когда он появится.
-        if (_liveUtterances.isEmpty && _partials.isEmpty)
-          Text('Реплики появятся здесь по ходу разговора.',
-              style: typography.body.copyWith(color: secondaryLabel(context)))
-        else
-          TranscriptLines(
-            [for (final u in dropEchoes(_liveUtterances)) _named(u).line],
-            pending: _pendingLines(),
-            onSpeakerTap: _nameSpeaker,
-          ),
-      ],
       if (_transcribing) ...[
         const SizedBox(height: Gap.group),
         const ActivityRow('Расшифровка…'),
@@ -877,6 +1259,32 @@ class _RecorderPageState extends State<RecorderPage> {
           title: _transcript!.utterances.isEmpty ? 'Речь не найдена' : 'Расшифровка · ${_transcript!.utterances.length} реплик',
           child: TranscriptLines(_transcript!.utterances.map((u) => u.line).toList()),
         ),
+      ],
+    ];
+  }
+
+  /// Расшифровка по ходу записи — под чертой, слева от «Пометок».
+  List<Widget> _liveTranscript(BuildContext context) {
+    final typography = MacosTheme.of(context).typography;
+    return [
+      if (_recording) ...[
+        const SectionHeader('Расшифровка'),
+        // Эхо собеседников в микрофоне скрывается на лету; если «оригинал» ещё
+        // не распознан, реплика видна и исчезнет, когда он появится.
+        if (_liveUtterances.isEmpty && _partials.isEmpty)
+          Text('Реплики появятся здесь по ходу разговора.',
+              style: typography.body.copyWith(color: secondaryLabel(context)))
+        else
+          Builder(builder: (context) {
+            final lines = [for (final u in dropEchoes(_liveUtterances)) _named(u).line];
+            return TranscriptLines(
+              lines,
+              pending: _pendingLines(),
+              onSpeakerTap: _nameSpeaker,
+              marked: markedLines(lines, _marks),
+              markLabel: true,
+            );
+          }),
       ],
     ];
   }
@@ -909,4 +1317,49 @@ bool othersSilentHint({
 /// звука» (там же раздел «Только системный звук»).
 Future<void> openSystemAudioSettings() async {
   await Process.run('open', ['x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture']);
+}
+
+/// Кнопка у индикатора канала: выключает звук своего микрофона ([mic]) или собеседников.
+/// Выключенный — красный перечёркнутый значок.
+class MuteButton extends StatelessWidget {
+  const MuteButton({super.key, required this.mic, required this.muted, required this.onPressed});
+
+  final bool mic;
+  final bool muted;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = switch ((mic, muted)) {
+      (true, false) => 'Выключить свой микрофон',
+      (true, true) => 'Включить свой микрофон',
+      (false, false) => 'Выключить звук собеседников',
+      (false, true) => 'Включить звук собеседников',
+    };
+    final red = MacosColors.systemRedColor.resolveFrom(context);
+    final icon = switch ((mic, muted)) {
+      (true, false) => CupertinoIcons.mic_fill,
+      (true, true) => CupertinoIcons.mic_slash_fill,
+      (false, false) => CupertinoIcons.speaker_2_fill,
+      (false, true) => CupertinoIcons.speaker_slash_fill,
+    };
+    return MacosTooltip(
+      message: muted
+          ? '$label. Сейчас вместо звука пишется тишина'
+          : '$label: вместо звука запишется тишина, запись идёт дальше',
+      child: Semantics(
+        toggled: muted,
+        child: MacosIconButton(
+          semanticLabel: label,
+          icon: MacosIcon(icon, size: 15, color: muted ? red : secondaryLabel(context)),
+          backgroundColor: muted ? red.withValues(alpha: isDark(context) ? 0.25 : 0.12) : MacosColors.transparent,
+          boxConstraints: const BoxConstraints.tightFor(width: 30, height: 30),
+          shape: BoxShape.rectangle,
+          borderRadius: BorderRadius.circular(7),
+          padding: EdgeInsets.zero,
+          onPressed: onPressed,
+        ),
+      ),
+    );
+  }
 }
