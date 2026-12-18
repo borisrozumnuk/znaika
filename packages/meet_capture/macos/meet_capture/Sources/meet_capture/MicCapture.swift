@@ -51,6 +51,8 @@ final class MicCapture {
 
     func setPaused(_ paused: Bool) { recorder?.setPaused(paused) }
 
+    func setMuted(_ muted: Bool) { recorder?.setMuted(muted) }
+
     func stop(endHostTime: UInt64) {
         recorder?.stop(endHostTime: endHostTime)
         recorder = nil

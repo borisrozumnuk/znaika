@@ -267,6 +267,7 @@ class _ProfileFormState extends State<_ProfileForm> {
           onChanged: _invalidate,
           autocorrect: false,
           placeholder: 'https://api.z.ai/api/paas/v4',
+          placeholderStyle: placeholderStyle(context),
         ),
         Text(
           'Путь /chat/completions добавляется автоматически',
@@ -283,6 +284,7 @@ class _ProfileFormState extends State<_ProfileForm> {
                 autocorrect: false,
                 obscureText: _hidden,
                 placeholder: 'Необязательно',
+                placeholderStyle: placeholderStyle(context),
               ),
             ),
             const SizedBox(width: Gap.related),
@@ -305,6 +307,7 @@ class _ProfileFormState extends State<_ProfileForm> {
           onChanged: _invalidate,
           autocorrect: false,
           placeholder: 'Идентификатор модели',
+          placeholderStyle: placeholderStyle(context),
         ),
         const SizedBox(height: Gap.small),
         Row(

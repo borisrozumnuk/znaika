@@ -161,6 +161,25 @@ void main() {
     expect(await store.pendingProcessing(meeting.dir), isNull);
   });
 
+  test('«Пересоздать заметки» переносит «выполнено» и «не мою» на ту же задачу', () async {
+    final model = selectModel();
+    await meeting.transcriptFile.writeAsString('[00:05] Я: отчет напишу\n[00:16] Анна: и я');
+    await meeting.summaryFile.writeAsString(
+      '## Задачи\n- [x] Я — написать отчет [00:05]\n- [ ] Я — проверить цифры [00:16]\n- [ ] Я — старая [09:00]',
+    );
+    store.setNotMineTasks(meeting.dir, {(at: 16, text: 'проверить цифры')});
+    reply = (response) => answer(
+          response,
+          _summary.replaceFirst(
+            '- [ ] Анна пишет отчет [00:15]',
+            '- [ ] Я — написать отчет к пятнице [00:07]\n- [ ] Я и Анна — проверить цифры [00:20]',
+          ),
+        );
+    await model.regenerate(store, meeting);
+    expect(await meeting.readSummary(), contains('- [x] Я — написать отчет к пятнице [00:07]'));
+    expect(await meeting.notMineTasks(), {(at: 20, text: 'проверить цифры')});
+  });
+
   test('неполный ответ не заменяет старые заметки', () async {
     final model = selectModel();
     await meeting.summaryFile.writeAsString('Прежние заметки');
@@ -175,6 +194,28 @@ void main() {
       await expectLater(model.regenerate(store, meeting), throwsA(isA<LlmException>()));
       expect(await meeting.readSummary(), 'Прежние заметки');
     }
+  });
+
+  test('заметки, обрезанные пределом длины ответа, пишутся в два прохода: разделы, затем задачи', () async {
+    final model = selectModel();
+    await meeting.transcriptFile.writeAsString('[00:05] Я: срок завтра');
+    await meeting.summaryFile.writeAsString('Прежние заметки');
+    final (sections, tasks) = (_summary.split('\n\n## Задачи').first, '## Задачи${_summary.split('## Задачи').last}');
+    final stages = <String>[];
+    reply = (response) {
+      final prompt = requests.last['messages'].last['content'] as String;
+      if (requests.length == 1) {
+        answer(response, _summary.substring(0, 40), finishReason: 'length');
+      } else if (prompt.contains('## Кратко')) {
+        answer(response, sections, finishReason: 'stop');
+      } else {
+        answer(response, tasks, finishReason: 'stop');
+      }
+    };
+    await model.regenerate(store, meeting, onProgress: stages.add);
+    expect(requests.where((r) => r['messages'].last['content'].contains('[00:05] Я: срок завтра')), hasLength(3));
+    expect(stages, containsAllInOrder(['Пишу выжимку…', 'Ищу задачи и открытые вопросы…']));
+    expect(await meeting.readSummary(), _summary);
   });
 
   test('после переполнения контекста все реплики идут по порядку, части объединяются до сохранения', () async {
@@ -208,7 +249,8 @@ void main() {
     expect(merged, ['Заметка 1', 'Заметка 2', 'Заметка 3', 'Заметка 4']);
     expect(stages, contains(startsWith('Объединяю')));
     expect(requests.map((r) => r['model']), everyElement('test'));
-    expect(requests.map((r) => r['max_tokens']), everyElement(4096));
+    // отказ по контексту сначала повторяется с прежним пределом 4096: вдруг мешал большой предел ответа
+    expect(requests.map((r) => r['max_tokens']), everyElement(anyOf(16384, 4096)));
     expect(await meeting.readSummary(), _summary);
     expect(await store.unfinished(), isEmpty);
   });
@@ -267,7 +309,7 @@ void main() {
       model.regenerate(store, meeting),
       throwsA(isA<LlmException>().having((e) => e.message, 'рекомендация', contains('другую модель'))),
     );
-    expect(requests, hasLength(1));
+    expect(requests.map((r) => r['max_tokens']), [16384, 4096]);
     expect(await meeting.readSummary(), 'Прежние заметки');
     expect(await meeting.readTranscript(), ['[00:05] Я: срок завтра']);
     expect(await store.unfinished(), isEmpty);

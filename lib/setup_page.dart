@@ -1,19 +1,17 @@
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/services.dart';
 import 'package:macos_ui/macos_ui.dart';
 
 import 'app_globals.dart';
 import 'external_models.dart';
-import 'log.dart';
 import 'model_cards.dart';
 import 'model_manager.dart';
 import 'model_manifest.dart';
 import 'summary_models.dart';
 import 'ui.dart';
 
-/// Экран первого запуска: загрузка моделей и выбор модели для заметок.
-/// Окно открывается такой высоты, чтобы всё поместилось без прокрутки, — если это
-/// умещается в рабочую область экрана; иначе остаётся прежним и прокручивается.
+/// Экран первого запуска в два шага: выбор модели для заметок и чата (своя Gemma или
+/// внешняя модель), затем загрузка. Начать работу можно, как только скачано распознавание
+/// речи — модель для заметок докачается в фоне.
 class SetupPage extends StatefulWidget {
   const SetupPage({super.key, required this.models, required this.onContinue});
 
@@ -27,66 +25,16 @@ class SetupPage extends StatefulWidget {
 }
 
 class _SetupPageState extends State<SetupPage> {
-  final _column = GlobalKey();
-  bool _fitted = false;
+  /// Второй шаг — загрузка. Загрузка уже шла (перезапуск посреди неё) — сразу он.
+  late bool _downloadStep = widget.models.shouldResume || widget.models.downloading;
 
-  @override
-  void initState() {
-    super.initState();
-    widget.models.addListener(_fitOnce);
-    WidgetsBinding.instance.addPostFrameCallback((_) => _fitOnce());
+  /// Выбрана «Внешняя модель»: под строкой — профили внешних моделей.
+  late bool _external = summaryModelChoice.external != null;
+
+  void _download() {
+    widget.models.start();
+    setState(() => _downloadStep = true);
   }
-
-  @override
-  void dispose() {
-    widget.models.removeListener(_fitOnce);
-    super.dispose();
-  }
-
-  /// Один раз, когда проверка скачанного закончилась и строки приняли окончательный вид.
-  void _fitOnce() {
-    if (_fitted) return;
-    final checking = widget.models.requiredPackages.any(
-      (p) => widget.models.stateOf(p).status == PackageStatus.checking,
-    );
-    if (checking) return;
-    _fitted = true;
-    WidgetsBinding.instance.addPostFrameCallback((_) async {
-      final box = _column.currentContext?.findRenderObject() as RenderBox?;
-      if (box == null) return;
-      try {
-        final fitted = await const MethodChannel('znaika/system')
-            .invokeMethod<bool>('fitHeight', {'height': box.size.height});
-        logLine(
-          'Экран загрузки: высота содержимого ${box.size.height.round()} — '
-          '${fitted == true ? 'окно подогнано' : 'не помещается на экран, размер прежний'}',
-        );
-      } catch (_) {
-        // Нет нативной части (тесты) — окно как есть.
-      }
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) => _SetupBody(
-    models: widget.models,
-    onContinue: widget.onContinue,
-    columnKey: _column,
-  );
-}
-
-class _SetupBody extends StatelessWidget {
-  const _SetupBody({
-    required this.models,
-    required this.onContinue,
-    required this.columnKey,
-  });
-
-  final ModelManager models;
-  final VoidCallback onContinue;
-
-  /// Колонка с содержимым — по её высоте подгоняется окно.
-  final Key columnKey;
 
   @override
   Widget build(BuildContext context) {
@@ -94,44 +42,40 @@ class _SetupBody extends StatelessWidget {
       child: MacosScaffold(
         children: [
           ContentArea(
-            // Прокручивается всё окно, а не узкая колонка посередине; полосы прокрутки нет.
             builder: (context, scrollController) => ListenableBuilder(
-              listenable: Listenable.merge([models, summaryModelChoice]),
-              builder: (context, _) => LayoutBuilder(
-                builder: (context, constraints) => ScrollConfiguration(
-                  behavior: ScrollConfiguration.of(context)
-                      .copyWith(scrollbars: false),
-                  child: SingleChildScrollView(
-                    controller: scrollController,
-                    child: ConstrainedBox(
-                      // Пока всё помещается — колонка по центру окна и по высоте.
-                      constraints: BoxConstraints(
-                        minHeight: constraints.maxHeight,
-                        minWidth: constraints.maxWidth,
-                      ),
-                      child: Center(
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 520),
-                          child: Padding(
-                            key: columnKey,
+              listenable: Listenable.merge([widget.models, summaryModelChoice]),
+              builder: (context, _) => Column(
+                children: [
+                  // Прокручивается всё окно, а не узкая колонка посередине; полосы прокрутки нет.
+                  Expanded(
+                    child: ScrollConfiguration(
+                      behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+                      child: SingleChildScrollView(
+                        controller: scrollController,
+                        child: _centered(
+                          Padding(
                             // Сверху — ещё высота заголовка окна с его кнопками.
-                            padding: const EdgeInsets.fromLTRB(
-                              Gap.group,
-                              Gap.group + 28,
-                              Gap.group,
-                              Gap.group,
-                            ),
+                            padding: const EdgeInsets.fromLTRB(Gap.group, Gap.group + 28, Gap.group, Gap.group),
                             child: Column(
-                              mainAxisSize: MainAxisSize.min,
                               crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: _content(context),
+                              children: [
+                                ..._intro(context),
+                                ...(_downloadStep ? _downloadContent(context) : _chooseContent(context)),
+                              ],
                             ),
                           ),
                         ),
                       ),
                     ),
                   ),
-                ),
+                  // Кнопки — внизу окна, на ширине колонки.
+                  _centered(
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(Gap.group, Gap.small, Gap.group, Gap.group),
+                      child: _downloadStep ? _downloadButtons() : _chooseButtons(),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -140,11 +84,12 @@ class _SetupBody extends StatelessWidget {
     );
   }
 
-  List<Widget> _content(BuildContext context) {
+  static Widget _centered(Widget child) => Center(
+        child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 580), child: child),
+      );
+
+  List<Widget> _intro(BuildContext context) {
     final typography = MacosTheme.of(context).typography;
-    final checking = models.requiredPackages.any(
-      (p) => models.stateOf(p).status == PackageStatus.checking,
-    );
     return [
       // Волна в цветах иконки приложения: бирюзовый → фиолетовый слева направо.
       ShaderMask(
@@ -156,68 +101,115 @@ class _SetupBody extends StatelessWidget {
         child: const MacosIcon(CupertinoIcons.waveform, size: 44, color: Color(0xFFFFFFFF)),
       ),
       const SizedBox(height: Gap.small),
-      Text(
-        'Подготовка Znaika',
-        textAlign: TextAlign.center,
-        style: typography.title1,
-      ),
+      Text('Знакомьтесь, Znaika', textAlign: TextAlign.center, style: typography.title1),
       const SizedBox(height: Gap.related),
       Text(
-        'Запись и расшифровка работают на этом Mac. '
-        'Размер загрузки - ${formatBytes(models.totalSize)}',
+        'Записывает встречи, пишет заметки и отвечает на вопросы по ним.\n'
+        'Запись и расшифровка остаются на этом Mac.',
         textAlign: TextAlign.center,
         style: typography.body.copyWith(color: secondaryLabel(context)),
       ),
-      const SizedBox(height: Gap.group),
+      const SizedBox(height: Gap.group + Gap.small),
+    ];
+  }
+
+  /// Шаг 1: Gemma 4 E4B, Gemma 4 E2B или внешняя модель — кружком в строке.
+  List<Widget> _chooseContent(BuildContext context) {
+    final typography = MacosTheme.of(context).typography;
+    final base = basePackages.fold(0, (sum, p) => sum + p.size);
+    return [
+      const SectionHeader('Модель для заметок и чата'),
       GroupBox(
-        // Последняя строка сама даёт нижний отступ Gap.small.
-        padding: const EdgeInsets.fromLTRB(Gap.small, Gap.small, Gap.small, 0),
-        child: Column(
-          children: [
-            for (final p in basePackages)
-              _PackageRow(
-                package: p,
-                state: models.stateOf(p),
-                speed: models.speed,
-              ),
-          ],
-        ),
-      ),
-      const SizedBox(height: Gap.group),
-      // Отдельная карточка — как верхняя с моделями распознавания: заголовок,
-      // подпись, под ними выбор модели.
-      GroupBox(
+        padding: const EdgeInsets.all(Gap.tiny),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text('Модель для заметок', style: typography.headline),
-            Text(
-              'Gemma работает на Mac без интернета. Для заметок и чата можно '
-              'выбрать внешний сервер и обойтись без загрузки Gemma',
-              style: typography.callout.copyWith(
-                color: secondaryLabel(context),
+            for (final m in summaryModels)
+              _ModelRow(
+                model: m,
+                models: widget.models,
+                selected: !_external && m.id == summaryModelChoice.chosen.id,
+                onTap: () {
+                  setState(() => _external = false);
+                  summaryModelChoice.select(m, restart: true);
+                },
               ),
+            _ExternalRow(selected: _external, onTap: () => setState(() => _external = true)),
+          ],
+        ),
+      ),
+      if (_external) ...[
+        const SizedBox(height: Gap.small),
+        const ExternalModels(),
+      ],
+      const SizedBox(height: Gap.related),
+      Text(
+        'Распознавание речи и голосов (${formatBytes(base)}) скачивается в любом случае. '
+        'Модель можно сменить позже в настройках.',
+        style: typography.callout.copyWith(color: secondaryLabel(context)),
+      ),
+      if (summaryModelChoice.unsaved) ...[
+        const SizedBox(height: Gap.small),
+        const UnsavedModelWarning(),
+      ],
+    ];
+  }
+
+  Widget _chooseButtons() {
+    final models = widget.models;
+    final checking = models.requiredPackages.any((p) => models.stateOf(p).status == PackageStatus.checking);
+    // Внешнюю модель сначала выбирают в списке профилей — тогда скачивается только распознавание.
+    final ready = !_external || summaryModelChoice.external != null;
+    // С внешней моделью качается только распознавание, даже пока профиль ещё не выбран.
+    final packages = _external ? basePackages : models.requiredPackages;
+    final left = packages.fold(0, (sum, p) => sum + p.size - models.stateOf(p).received);
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.end,
+      children: [
+        if (checking) const Expanded(child: ActivityRow('Проверяю уже скачанное…')),
+        PushButton(
+          controlSize: ControlSize.large,
+          onPressed: checking || !ready ? null : (models.allReady ? widget.onContinue : _download),
+          child: Text(models.allReady ? 'Начать работу' : 'Скачать · ${formatBytes(left)}'),
+        ),
+      ],
+    );
+  }
+
+  /// Шаг 2: ход загрузки распознавания и модели для заметок.
+  List<Widget> _downloadContent(BuildContext context) {
+    final typography = MacosTheme.of(context).typography;
+    final models = widget.models;
+    final external = summaryModelChoice.external;
+    final summary = models.summaryPackage;
+    return [
+      const SectionHeader('Загрузка'),
+      GroupBox(
+        padding: const EdgeInsets.symmetric(horizontal: Gap.small, vertical: Gap.tiny),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _DownloadRow(
+              title: 'Распознавание речи и голосов',
+              detail: 'GigaAM v3, 3D-Speaker, Silero VAD',
+              packages: basePackages,
+              models: models,
             ),
-            const SizedBox(height: Gap.related),
-            if (summaryModelChoice.external == null)
-              _SummaryModelPicker(
-                chosen: summaryModelChoice.chosen,
+            Container(height: 1, color: MacosTheme.of(context).dividerColor),
+            if (external != null)
+              _DownloadRow(
+                title: '${external.name} — заметки и чат',
+                detail: '${Uri.parse(external.url).host} · ${external.model}',
+                packages: const [],
                 models: models,
-                onSelect: (model) => summaryModelChoice.select(model, restart: true),
+                doneLabel: 'Подключена',
               )
-            else
-              Align(
-                alignment: Alignment.centerLeft,
-                child: PushButton(
-                  controlSize: ControlSize.regular,
-                  secondary: true,
-                  onPressed: () => summaryModelChoice.select(summaryModelChoice.chosen, restart: true),
-                  child: Text('Выбрать ${summaryModelChoice.chosen.name}'),
-                ),
+            else if (summary != null)
+              _DownloadRow(
+                title: '${summaryModelChoice.effective.name} — заметки и чат',
+                packages: [summary],
+                models: models,
               ),
-            const SizedBox(height: Gap.small),
-            if (summaryModelChoice.unsaved) const UnsavedModelWarning(),
-            const ExternalModels(),
           ],
         ),
       ),
@@ -225,210 +217,190 @@ class _SetupBody extends StatelessWidget {
         const SizedBox(height: Gap.small),
         Callout(kind: CalloutKind.error, text: models.error!),
       ],
-      const SizedBox(height: Gap.group),
-      Row(
-        mainAxisAlignment: MainAxisAlignment.end,
-        children: [
-          if (checking)
-            const Expanded(child: ActivityRow('Проверяю уже скачанное…'))
-          else if (models.downloading)
-            PushButton(
-              controlSize: ControlSize.large,
-              secondary: true,
-              onPressed: models.pause,
-              child: const Text('Пауза'),
-            )
-          else if (!models.allReady)
-            PushButton(
-              controlSize: ControlSize.large,
-              secondary: models.transcriptionReady,
-              onPressed: models.start,
-              child: Text(
-                models.totalReceived > 0 ? 'Продолжить загрузку' : 'Скачать',
-              ),
-            ),
-          const SizedBox(width: Gap.small),
-          PushButton(
-            controlSize: ControlSize.large,
-            secondary: !models.transcriptionReady,
-            onPressed: models.transcriptionReady ? onContinue : null,
-            child: const Text('Начать работу'),
-          ),
-        ],
+      const SizedBox(height: Gap.related),
+      Text(
+        models.allReady
+            ? 'Всё готово.'
+            : models.transcriptionReady
+            ? 'Записывать уже можно. ${summaryModelChoice.effective.name} докачается в фоне и напишет заметки '
+                'ко всем встречам, записанным до этого.'
+            : 'Записывать можно будет, когда скачается распознавание речи.',
+        style: typography.callout.copyWith(color: secondaryLabel(context)),
       ),
-      if (models.transcriptionReady && !models.allReady) ...[
-        const SizedBox(height: Gap.small),
-        Text(
-          'Запись и расшифровка уже работают. Модель для заметок докачается в фоне — приложение можно не закрывать.',
-          textAlign: TextAlign.right,
-          style: typography.callout.copyWith(color: secondaryLabel(context)),
-        ),
-      ],
     ];
   }
+
+  Widget _downloadButtons() {
+    final models = widget.models;
+    return Row(
+      children: [
+        PushButton(
+          controlSize: ControlSize.large,
+          secondary: true,
+          onPressed: () => setState(() => _downloadStep = false),
+          child: const Text('Сменить модель'),
+        ),
+        const Spacer(),
+        if (models.downloading)
+          PushButton(
+            controlSize: ControlSize.large,
+            secondary: true,
+            onPressed: models.pause,
+            child: const Text('Пауза'),
+          )
+        else if (!models.allReady)
+          PushButton(
+            controlSize: ControlSize.large,
+            secondary: true,
+            onPressed: models.start,
+            child: const Text('Продолжить загрузку'),
+          ),
+        const SizedBox(width: Gap.small),
+        PushButton(
+          controlSize: ControlSize.large,
+          secondary: !models.transcriptionReady,
+          onPressed: models.transcriptionReady ? widget.onContinue : null,
+          child: const Text('Начать работу'),
+        ),
+      ],
+    );
+  }
 }
 
-/// Выбор модели для заметок: карточка выбранной модели, по щелчку под ней раскрывается
-/// панель с карточками всех моделей (название, размер, «Рекомендуется», чем отличается,
-/// скачана ли). Закрывается выбором, щелчком мимо или Esc. Под карточкой — ход загрузки.
-class _SummaryModelPicker extends StatefulWidget {
-  const _SummaryModelPicker({
-    required this.chosen,
+/// Строка загрузки: что качается, справа «✓ Готово» или процент, под ней полоска
+/// и «1,4 из 3,7 ГБ · около 2 минут». Без пакетов (внешняя модель) — сразу готово.
+class _DownloadRow extends StatelessWidget {
+  const _DownloadRow({
+    required this.title,
+    required this.packages,
     required this.models,
-    required this.onSelect,
+    this.detail,
+    this.doneLabel = 'Готово',
   });
 
-  final SummaryModel chosen;
+  final String title;
+  final String? detail;
+  final List<ModelPackage> packages;
   final ModelManager models;
-  final ValueChanged<SummaryModel> onSelect;
-
-  @override
-  State<_SummaryModelPicker> createState() => _SummaryModelPickerState();
-}
-
-class _SummaryModelPickerState extends State<_SummaryModelPicker> {
-  final _portal = OverlayPortalController();
-  final _link = LayerLink();
-  final _trigger = GlobalKey();
-  final _tapGroup = Object();
-
-  /// Панель раскрывается вверх, если снизу в окне не хватает места.
-  bool _upwards = false;
-
-  /// Примерная высота панели: три карточки с описаниями.
-  static const _panelHeight = 320.0;
-
-  void _toggle() {
-    if (_portal.isShowing) {
-      _portal.hide();
-    } else {
-      final box = _trigger.currentContext?.findRenderObject() as RenderBox?;
-      if (box != null) {
-        final bottom = box.localToGlobal(Offset(0, box.size.height)).dy;
-        _upwards = bottom + _panelHeight > MediaQuery.sizeOf(context).height;
-      }
-      _portal.show();
-    }
-    setState(() {});
-  }
-
-  void _select(SummaryModel model) {
-    _portal.hide();
-    setState(() {});
-    widget.onSelect(model);
-  }
+  final String doneLabel;
 
   @override
   Widget build(BuildContext context) {
     final typography = MacosTheme.of(context).typography;
-    final chosen = widget.chosen;
-    final state = widget.models.stateOf(chosen.package);
-    final ready = state.status == PackageStatus.ready;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        LayoutBuilder(
-          builder: (context, constraints) => CompositedTransformTarget(
-            link: _link,
-            child: OverlayPortal(
-              controller: _portal,
-              overlayChildBuilder: (context) =>
-                  _panel(context, constraints.maxWidth),
-              child: TapRegion(
-                groupId: _tapGroup,
-                child: _ModelCard(
-                  key: _trigger,
-                  model: chosen,
-                  ready: ready,
-                  trailing: MacosIcon(
-                    _portal.isShowing
-                        ? CupertinoIcons.chevron_up
-                        : CupertinoIcons.chevron_down,
-                    size: 13,
-                    color: secondaryLabel(context),
-                  ),
-                  onTap: _toggle,
-                ),
+    final size = packages.fold(0, (sum, p) => sum + p.size);
+    final received = packages.fold(0, (sum, p) => sum + models.stateOf(p).received);
+    final done = packages.every(models.isReady);
+    final failed = packages.map(models.stateOf).where((s) => s.status == PackageStatus.failed).firstOrNull;
+    final current = packages.where((p) => !models.isReady(p)).firstOrNull;
+    final percent = size == 0 ? 100 : (received * 100 / size).floor().clamp(0, 100);
+    final secondary = typography.callout.copyWith(color: secondaryLabel(context));
+    final status = switch (current) {
+      _ when done => '',
+      final p? when failed == null && models.stateOf(p).status == PackageStatus.downloading && models.speed > 0 =>
+        '${formatBytes(received)} из ${formatBytes(size)} · осталось ${formatEta((size - received) / models.speed)}',
+      _ when failed != null => 'Ошибка: ${failed.error}',
+      _ => '${formatBytes(received)} из ${formatBytes(size)}',
+    };
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: Gap.related),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(child: Text(title, style: typography.body)),
+              if (done)
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    MacosIcon(CupertinoIcons.checkmark, size: 12, color: secondaryLabel(context)),
+                    const SizedBox(width: Gap.tiny),
+                    Text(doneLabel, style: secondary),
+                  ],
+                )
+              else
+                Text('$percent %', style: secondary.copyWith(fontFeatures: const [FontFeature.tabularFigures()])),
+            ],
+          ),
+          if (done)
+            Text(
+              [?detail, if (size > 0) formatBytes(size)].join(' · '),
+              style: secondary,
+            )
+          else ...[
+            const SizedBox(height: Gap.tiny),
+            ProgressBar(value: percent.toDouble(), height: 4),
+            const SizedBox(height: Gap.tiny),
+            Text(
+              status,
+              style: secondary.copyWith(
+                color: failed != null ? MacosColors.systemRedColor.resolveFrom(context) : null,
+                fontFeatures: const [FontFeature.tabularFigures()],
               ),
             ),
-          ),
-        ),
-        if (!ready && state.status != PackageStatus.checking) ...[
-          const SizedBox(height: Gap.related),
-          ProgressBar(
-            value: (state.received * 100 / chosen.package.size)
-                .clamp(0, 100)
-                .toDouble(),
-            height: 4,
-          ),
-          const SizedBox(height: Gap.tiny),
-          Text(
-            modelStatusText(chosen.package, state, widget.models.speed),
-            style: typography.callout.copyWith(
-              color: state.status == PackageStatus.failed
-                  ? MacosColors.systemRedColor.resolveFrom(context)
-                  : secondaryLabel(context),
-              fontFeatures: const [FontFeature.tabularFigures()],
-            ),
-          ),
+          ],
         ],
-      ],
+      ),
     );
   }
+}
 
-  Widget _panel(BuildContext context, double width) {
+/// «Внешняя модель · без загрузки»: OpenAI-совместимый сервер вместо своей Gemma.
+class _ExternalRow extends StatelessWidget {
+  const _ExternalRow({required this.selected, required this.onTap});
+
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
     final theme = MacosTheme.of(context);
-    return CompositedTransformFollower(
-      link: _link,
-      showWhenUnlinked: false,
-      targetAnchor: _upwards ? Alignment.topLeft : Alignment.bottomLeft,
-      followerAnchor: _upwards ? Alignment.bottomLeft : Alignment.topLeft,
-      offset: Offset(0, _upwards ? -Gap.tiny : Gap.tiny),
-      child: Align(
-        alignment: _upwards ? Alignment.bottomLeft : Alignment.topLeft,
-        child: TapRegion(
-          groupId: _tapGroup,
-          onTapOutside: (_) => setState(_portal.hide),
-          child: CallbackShortcuts(
-            bindings: {
-              const SingleActivator(LogicalKeyboardKey.escape): () =>
-                  setState(_portal.hide),
-            },
-            child: Focus(
-              autofocus: true,
-              child: Container(
-                width: width,
-                padding: const EdgeInsets.all(Gap.tiny),
-                decoration: BoxDecoration(
-                  color: theme.canvasColor,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: theme.dividerColor),
-                  boxShadow: [
-                    BoxShadow(
-                      color: const Color(0x33000000),
-                      blurRadius: 16,
-                      offset: const Offset(0, 6),
+    final typography = theme.typography;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.all(Gap.small),
+          decoration: BoxDecoration(
+            color: selected ? theme.primaryColor.withValues(alpha: isDark(context) ? 0.18 : 0.08) : null,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: MacosRadioButton<bool>(
+                  value: true,
+                  groupValue: selected ? true : null,
+                  semanticLabel: 'Внешняя модель',
+                  onChanged: (_) => onTap(),
+                ),
+              ),
+              const SizedBox(width: Gap.related),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text.rich(
+                      TextSpan(
+                        children: [
+                          TextSpan(text: 'Внешняя модель', style: typography.body.copyWith(fontWeight: FontWeight.w600)),
+                          TextSpan(text: '  без загрузки', style: typography.body.copyWith(color: secondaryLabel(context))),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: Gap.line),
+                    Text(
+                      'OpenAI-совместимая: Ollama, LM Studio или облачная. Текст расшифровки уйдёт на неё.',
+                      style: typography.callout.copyWith(color: secondaryLabel(context)),
                     ),
                   ],
                 ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    for (final (i, m) in summaryModels.indexed) ...[
-                      if (i > 0) const SizedBox(height: Gap.tiny),
-                      _ModelCard(
-                        model: m,
-                        ready: widget.models.isReady(m.package),
-                        selected: m.id == widget.chosen.id,
-                        flat: true,
-                        onTap: () => _select(m),
-                      ),
-                    ],
-                  ],
-                ),
               ),
-            ),
+            ],
           ),
         ),
       ),
@@ -436,32 +408,26 @@ class _SummaryModelPickerState extends State<_SummaryModelPicker> {
   }
 }
 
-/// Карточка модели: название и размер, «★ Рекомендуется для этого Mac», чем отличается;
-/// справа — скачана ли, выбрана ли или [trailing]. [flat] — без рамки (в панели списка),
-/// выбранная там подсвечена акцентным цветом, при наведении — лёгкая подсветка.
-class _ModelCard extends StatefulWidget {
-  const _ModelCard({
-    super.key,
+/// Строка модели для заметок: кружок выбора, название и размер, «★ Рекомендуется»,
+/// чем отличается, лицензия и «скачана». Ход загрузки — на втором шаге.
+class _ModelRow extends StatefulWidget {
+  const _ModelRow({
     required this.model,
-    required this.ready,
+    required this.models,
+    required this.selected,
     required this.onTap,
-    this.selected = false,
-    this.flat = false,
-    this.trailing,
   });
 
   final SummaryModel model;
-  final bool ready;
+  final ModelManager models;
   final bool selected;
-  final bool flat;
-  final Widget? trailing;
   final VoidCallback onTap;
 
   @override
-  State<_ModelCard> createState() => _ModelCardState();
+  State<_ModelRow> createState() => _ModelRowState();
 }
 
-class _ModelCardState extends State<_ModelCard> {
+class _ModelRowState extends State<_ModelRow> {
   bool _hovered = false;
 
   @override
@@ -469,15 +435,8 @@ class _ModelCardState extends State<_ModelCard> {
     final theme = MacosTheme.of(context);
     final typography = theme.typography;
     final model = widget.model;
-    final accent = theme.primaryColor;
-    final Color background;
-    if (widget.flat && widget.selected) {
-      background = accent.withValues(alpha: isDark(context) ? 0.22 : 0.12);
-    } else if (_hovered) {
-      background = theme.dividerColor;
-    } else {
-      background = const Color(0x00000000);
-    }
+    final state = widget.models.stateOf(model.package);
+    final ready = state.status == PackageStatus.ready;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
@@ -488,48 +447,44 @@ class _ModelCardState extends State<_ModelCard> {
         child: Container(
           padding: const EdgeInsets.all(Gap.small),
           decoration: BoxDecoration(
-            color: background,
+            color: widget.selected
+                ? theme.primaryColor.withValues(alpha: isDark(context) ? 0.18 : 0.08)
+                : (_hovered ? theme.dividerColor : null),
             borderRadius: BorderRadius.circular(8),
-            border: widget.flat ? null : Border.all(color: theme.dividerColor),
           ),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: MacosRadioButton<String>(
+                  value: model.id,
+                  groupValue: widget.selected ? model.id : null,
+                  semanticLabel: model.name,
+                  onChanged: (_) => widget.onTap(),
+                ),
+              ),
+              const SizedBox(width: Gap.related),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    ModelTitleLine(title: model.name, size: model.package.size),
-                    if (summaryModelChoice.recommended?.id == model.id) ...[
-                      const SizedBox(height: Gap.line),
-                      const RecommendedBadge(),
-                    ],
+                    Wrap(
+                      spacing: Gap.small,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        ModelTitleLine(title: model.name, size: model.package.size),
+                        if (summaryModelChoice.recommended?.id == model.id) const RecommendedBadge(),
+                      ],
+                    ),
                     const SizedBox(height: Gap.line),
                     Text(
                       model.note,
-                      style: typography.callout.copyWith(
-                        color: secondaryLabel(context),
-                      ),
+                      style: typography.callout.copyWith(color: secondaryLabel(context)),
                     ),
-                    ModelLicenseLine(
-                      description: model.package.description,
-                      ready: widget.ready,
-                    ),
+                    ModelLicenseLine(description: model.package.description, ready: ready),
                   ],
                 ),
-              ),
-              const SizedBox(width: Gap.small),
-              Padding(
-                padding: const EdgeInsets.only(top: 2),
-                child:
-                    widget.trailing ??
-                    (widget.selected
-                        ? MacosIcon(
-                            CupertinoIcons.checkmark_alt,
-                            size: 15,
-                            color: accent,
-                          )
-                        : const SizedBox(width: 15)),
               ),
             ],
           ),
@@ -539,53 +494,3 @@ class _ModelCardState extends State<_ModelCard> {
   }
 }
 
-class _PackageRow extends StatelessWidget {
-  const _PackageRow({
-    required this.package,
-    required this.state,
-    required this.speed,
-  });
-
-  final ModelPackage package;
-  final PackageState state;
-  final double speed;
-
-  @override
-  Widget build(BuildContext context) {
-    final typography = MacosTheme.of(context).typography;
-    final fraction = package.size == 0 ? 0.0 : state.received / package.size;
-    final failed = state.status == PackageStatus.failed;
-    final ready = state.status == PackageStatus.ready;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: Gap.small),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          ModelTitleLine(title: package.title, size: package.size),
-          const SizedBox(height: Gap.line),
-          ModelLicenseLine(description: package.description, ready: ready),
-          // У скачанной — только «скачана» в строке выше, без полосы и статуса.
-          if (!ready) ...[
-            const SizedBox(height: Gap.related),
-            ProgressBar(
-              value: state.status == PackageStatus.checking
-                  ? 0
-                  : (fraction * 100).clamp(0, 100).toDouble(),
-              height: 4,
-            ),
-            const SizedBox(height: Gap.tiny),
-            Text(
-              modelStatusText(package, state, speed),
-              style: typography.callout.copyWith(
-                color: failed
-                    ? MacosColors.systemRedColor.resolveFrom(context)
-                    : secondaryLabel(context),
-                fontFeatures: const [FontFeature.tabularFigures()],
-              ),
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-}

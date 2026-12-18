@@ -84,7 +84,7 @@ class NoteTemplate {
     builtin: builtin,
   );
 
-  /// Те же разделы и флажок — для «Сбросить изменения» и хранения только изменённых встроенных.
+  /// Те же разделы и флажок — для «Вернуть стандартное» и хранения только изменённых встроенных.
   bool sameContent(NoteTemplate other) => findTasks == other.findTasks && listEquals(sections, other.sections);
 
   Map<String, Object?> toJson() => {

@@ -10,6 +10,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:macos_ui/macos_ui.dart';
 import 'package:meet_capture/meet_capture.dart';
 import 'package:znaika/app_globals.dart';
+import 'package:znaika/chat_page.dart';
+import 'package:znaika/chats.dart';
 import 'package:znaika/database.dart';
 import 'package:znaika/external_profile.dart';
 import 'package:znaika/home_page.dart';
@@ -21,6 +23,8 @@ import 'package:znaika/model_manifest.dart';
 import 'package:znaika/recorder_page.dart';
 import 'package:znaika/setup_page.dart';
 import 'package:znaika/transcriber.dart';
+import 'package:znaika/ui.dart';
+import 'package:znaika/window_shell.dart';
 
 const _notes =
     '## Кратко\nПлан [00:01]\n\n## Обсуждение\nСроки\n\n## Решения\nНет\n\n## Задачи\nНет\n\n## Открытые вопросы\nНет';
@@ -64,6 +68,7 @@ void main() {
 
   testWidgets('первый запуск - профиль можно сохранить без проверки и без смены модели', (tester) async {
     await showPage(tester, SetupPage(models: modelManager, onContinue: () {}));
+    await chooseExternal(tester);
     await press(tester, 'Добавить модель');
     await enter(tester, 0, 'Сервер команды');
     await enter(tester, 1, 'https://example.test/gateway/v2/chat?team=alpha');
@@ -98,7 +103,8 @@ void main() {
     blocked.createSync();
     try {
       await showPage(tester, SetupPage(models: modelManager, onContinue: () {}));
-      await press(tester, 'Выбрать ${summaryModelChoice.chosen.name}');
+      await chooseExternal(tester);
+      await chooseLocal(tester, summaryModelChoice.chosen.name);
       expect(summaryModelChoice.external, isNull);
       expect(find.textContaining('Не удалось сохранить выбор'), findsOneWidget);
     } finally {
@@ -112,6 +118,7 @@ void main() {
 
   testWidgets('проверка удаленного HTTP требует согласия и не сохраняет введенные настройки', (tester) async {
     await showPage(tester, SetupPage(models: modelManager, onContinue: () {}));
+    await chooseExternal(tester);
     await press(tester, 'Добавить модель');
     await enter(tester, 0, 'Тест');
     await enter(tester, 1, 'broken');
@@ -146,6 +153,7 @@ void main() {
     addTearDown(() => server.close(force: true));
 
     await showPage(tester, SetupPage(models: modelManager, onContinue: () {}));
+    await chooseExternal(tester);
     await press(tester, 'Добавить модель');
     await enter(tester, 0, 'Тест');
     await enter(tester, 1, 'http://127.0.0.1:${server.port}/test');
@@ -185,22 +193,30 @@ void main() {
           mode: mode,
           size: size,
         );
+        await chooseExternal(tester);
         await press(tester, 'Изменить');
         await press(tester, 'Отмена');
         await closePage(tester);
         await showPage(tester, const HomePage(), mode: mode, size: size);
-        await tester.tap(find.text('Gemma 4 E4B'));
+        // Модель — внизу боковой панели; в узком окне — точка с подсказкой в полосе иконок.
+        await tester.tap(find.byWidgetPredicate(
+          (w) => w is MacosTooltip && w.message.endsWith('Нажмите, чтобы сменить модель'),
+        ));
         await tester.pumpAndSettle();
-        expect(find.text('Локальные модели'), findsOneWidget);
+        expect(find.text('Заметки и чат'), findsOneWidget);
         expect(find.text('Внешние модели'), findsOneWidget);
         await press(tester, 'Изменить');
         await press(tester, 'Сохранить');
         await press(tester, 'Выбрать');
         expect(find.text(url), findsOneWidget);
         await press(tester, 'Разрешить');
-        await press(tester, 'Готово');
+        // Настройки — раздел окна: уходим из него к встречам.
+        await tester.tap(find.byWidgetPredicate((w) => w is NavItem && w.label == 'Встречи'));
+        await tester.pumpAndSettle();
         expect(summaryModelChoice.external?.id, profile.id);
-        expect(find.text(name.trim()), findsWidgets);
+        // В узком окне боковая панель — полоса иконок: название модели только в подсказке.
+        // Пока качается распознавание, вместо названия — ход загрузки; название — в подсказке.
+        expect(find.byWidgetPredicate((w) => w is MacosTooltip && w.message.contains(name.trim())), findsWidgets);
         expect(find.byWidgetPredicate((w) => w is MacosTooltip && w.message.contains('example.test')), findsWidgets);
         await closePage(tester);
       }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
@@ -216,6 +232,7 @@ void main() {
       SetupPage(models: modelManager, onContinue: () {}),
       mode: ThemeMode.dark,
     );
+    await chooseExternal(tester);
     await press(tester, 'Выбрать');
     expect(find.text('http://example.test/my/v4/chat/completions?team=alpha'), findsOneWidget);
     expect(find.textContaining('без шифрования'), findsOneWidget);
@@ -226,7 +243,8 @@ void main() {
     await press(tester, 'Разрешить');
     expect(find.text('Используется'), findsOneWidget);
     expect(modelManager.requiredPackages, basePackages);
-    expect(find.textContaining('Размер загрузки - ${formatBytes(modelManager.totalSize)}'), findsOneWidget);
+    // Внешняя модель — скачивается только распознавание.
+    expect(find.text('Скачать · ${formatBytes(modelManager.totalSize)}'), findsOneWidget);
     expect(tester.widget<PushButton>(find.widgetWithText(PushButton, 'Удалить')).onPressed, isNull);
     await press(tester, 'Изменить');
     await enter(tester, 1, newUrl);
@@ -238,8 +256,9 @@ void main() {
     await press(tester, 'Сохранить');
     await press(tester, 'Разрешить');
     expect(summaryModelChoice.external?.url, newUrl);
-    await press(tester, 'Выбрать Gemma 4 E4B');
+    await chooseLocal(tester, 'Gemma 4 E4B');
     expect(summaryModelChoice.external, isNull);
+    await chooseExternal(tester);
     await press(tester, 'Выбрать');
     expect(find.text('Используется'), findsOneWidget);
     await closePage(tester);
@@ -266,6 +285,7 @@ void main() {
       lines: const [Utterance(1, 3, 'Я', 'Обсудим отчет')],
       partial: null,
       levels: const CaptureLevels(),
+      marks: const [],
     );
     addTearDown(() => debugRecorderDemo = null);
     await showPage(tester, const HomePage(), size: const Size(1280, 800));
@@ -302,7 +322,7 @@ void main() {
     await showPage(tester, const HomePage(), size: const Size(1280, 800));
     final title = find.text('Проверка отмены');
     await waitUntil(tester, () => title.evaluate().isNotEmpty);
-    final recorder = tester.widget<RecorderPage>(find.byType(RecorderPage));
+    final recorder = tester.widget<RecorderPage>(find.byType(RecorderPage, skipOffstage: false));
     final model = MeetingModel.current(summaryModelChoice);
     final transcript = Completer<List<String>>();
     late Future<void> processing;
@@ -507,18 +527,18 @@ void main() {
     });
     addTearDown(() => server.close(force: true));
     final url = 'http://127.0.0.1:${server.port}';
+    chatStore = ChatStore(Directory('${appSupportDir.path}/chats-history'));
     await showPage(tester, const HomePage());
     await waitUntil(tester, () => find.text('План показа').evaluate().isNotEmpty);
     final profile = summaryModelChoice.saveProfile(ExternalProfile(name: 'Команда', url: '$url/v4', model: 'chat'));
     summaryModelChoice.selectExternal(profile, consent: true);
-    await waitUntil(
-      tester,
-      () =>
-          find.byWidgetPredicate((w) => w is MacosTooltip && w.message.startsWith('Чат заработает')).evaluate().isEmpty,
-    );
-    await tester.tap(find.text('Чат'));
+    // Открыта последняя встреча; уходя из неё, страница встречи удаляется — даём таймеру
+    // macos_window_utils сработать раньше (иначе он падает на удалённом виджете).
+    await tester.pump(const Duration(seconds: 5));
+    await tester.tap(find.byWidgetPredicate((w) => w is NavItem && w.label == 'Спросить'));
+    await waitUntil(tester, () => find.text('Спросите о своих встречах').evaluate().isNotEmpty);
     await tester.pumpAndSettle();
-    expect(find.text('Спросите о прошедших встречах'), findsOneWidget);
+    expect(find.text('Спросите о своих встречах'), findsOneWidget);
     expect(find.textContaining('сервер'), findsOneWidget);
 
     final sendButton = find.byWidgetPredicate((w) => w is MacosIconButton && w.semanticLabel == 'Отправить вопрос');
@@ -549,11 +569,17 @@ void main() {
     await send('Ждем в пятницу');
     await waitUntil(tester, () => find.text('Ждем в пятницу', findRichText: true).evaluate().isNotEmpty);
     await send(' [1]', done: true);
-    await waitUntil(tester, () => find.text('Источники').evaluate().isNotEmpty);
+    await waitUntil(tester, () => find.byType(ChatSourceCard).evaluate().isNotEmpty);
+    // Хост внешней модели — в подсказке под полем вопроса.
+    expect(find.textContaining('уйдут на 127.0.0.1'), findsOneWidget);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('План показа').last);
+    // «[1]» в тексте — плашка с названием встречи, под ответом — её карточка.
+    expect(find.widgetWithText(TimeChip, 'План показа'), findsOneWidget);
+    expect(find.descendant(of: find.byType(ChatSourceCard), matching: find.text('План показа')), findsOneWidget);
+    expect(find.textContaining('[1]', findRichText: true), findsNothing);
+    await tester.tap(find.byType(ChatSourceCard));
     await waitUntil(tester, () => find.textContaining('Расшифровка').evaluate().isNotEmpty);
-    await tester.tap(find.text('Чат'));
+    await tester.tap(find.byWidgetPredicate((w) => w is NavItem && w.label == 'Спросить'));
     await tester.pumpAndSettle();
     await ask('А кто будет?');
     // смена получателя до завершения локального поиска применяется к следующему вопросу
@@ -564,7 +590,10 @@ void main() {
     expect(requests.last.body, contains('Ждем в пятницу'));
     await send('Ответ первого сервера');
     await waitUntil(tester, () => find.text('Ответ первого сервера', findRichText: true).evaluate().isNotEmpty);
-    await tester.tap(find.byWidgetPredicate((w) => w is MacosIconButton && w.semanticLabel == 'Остановить ответ'));
+    final stop = find.byWidgetPredicate((w) => w is MacosIconButton && w.semanticLabel == 'Остановить ответ');
+    expect(stop, findsOneWidget);
+    expect(sendButton, findsNothing); // стоп стоит на месте стрелки отправки
+    await tester.tap(stop);
     await tester.pumpAndSettle();
     await send('Опоздал', done: true);
     await tester.pump();
@@ -583,16 +612,17 @@ void main() {
     await waitUntil(tester, () => sendButton.evaluate().isNotEmpty);
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(MacosTextField).last, 'Черновик вопроса');
-    await tester.tap(find.text('Новая запись'));
+    // Уходим к встречам («Записать» сразу начала бы запись) — черновик остаётся.
+    await tester.tap(find.byWidgetPredicate((w) => w is NavItem && w.label == 'Встречи'));
     await tester.pumpAndSettle();
     final other = summaryModelChoice.saveProfile(
       ExternalProfile(name: 'Другой профиль', url: '$url/other', model: 'chat'),
     );
     summaryModelChoice.selectExternal(other, consent: true);
     await tester.pump();
-    await tester.tap(find.text('Чат'));
+    await tester.tap(find.byWidgetPredicate((w) => w is NavItem && w.label == 'Спросить'));
     await tester.pumpAndSettle();
-    expect(find.text('Спросите о прошедших встречах'), findsOneWidget);
+    expect(find.text('Спросите о своих встречах'), findsOneWidget);
     expect(find.text('Черновик вопроса'), findsOneWidget);
     await ask('Дальше?');
     await waitUntil(tester, () => requests.length == 4);
@@ -601,6 +631,39 @@ void main() {
     await send('Готово', done: true);
     await waitUntil(tester, () => find.text('Готово', findRichText: true).evaluate().isNotEmpty);
     await waitUntil(tester, () => sendButton.evaluate().isNotEmpty);
+
+    // Чаты сохранились: первый — с ответом и остановленным ответом, второй и третий — с новыми
+    // получателями. Файлы на диске, в списке «Чаты» — свежие первыми.
+    await waitUntil(tester, () => chatStore.chats.length == 3);
+    await tester.pumpAndSettle();
+    expect(find.text('Чаты'), findsOneWidget);
+    final first = chatStore.chats.last;
+    expect(first.title, 'Когда демонстрация?');
+    expect([for (final t in first.turns) t.answer], ['Ждем в пятницу [1]', 'Ответ первого сервера']);
+    expect(first.turns.first.sources.single.title, 'План показа');
+    expect(first.turns.first.model, contains('/v4'));
+    await tester.runAsync(() async {
+      expect(File('${chatStore.dir.path}/${first.id}.json').existsSync(), isTrue);
+      final reread = ChatStore(chatStore.dir);
+      await reread.load();
+      expect([for (final c in reread.chats) c.title], [for (final c in chatStore.chats) c.title]);
+    });
+
+    // Старый чат открывается из списка, и его можно продолжить. Ответы прежнего сервера
+    // нынешнему не уходят: он видит только свои.
+    await tester.tap(find.text('Когда демонстрация?').first);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Ждем в пятницу', findRichText: true), findsOneWidget);
+    expect(find.widgetWithText(TimeChip, 'План показа'), findsOneWidget);
+    expect(find.descendant(of: find.byType(ChatSourceCard), matching: find.text('План показа')), findsOneWidget);
+    await ask('И кто ведёт?');
+    await waitUntil(tester, () => requests.length == 5);
+    expect(requests.last.path, '/other/chat/completions');
+    expect(requests.last.body, isNot(contains('Ждем в пятницу')));
+    expect(requests.last.body, isNot(contains('Ответ первого сервера')));
+    await send('Анна', done: true);
+    // Продолженный чат поднимается наверх списка.
+    await waitUntil(tester, () => first.turns.length == 3 && chatStore.chats.first == first);
     await closePage(tester);
   }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 }
@@ -637,12 +700,27 @@ Future<void> showPage(
   await tester.pumpAndSettle();
 }
 
+/// Первый запуск: строка «Внешняя модель» — под ней профили внешних моделей.
+Future<void> chooseExternal(WidgetTester tester) async {
+  await tester.tap(find.textContaining('Внешняя модель', findRichText: true));
+  await tester.pumpAndSettle();
+}
+
 Future<void> closePage(WidgetTester tester) async {
   await tester.pump(const Duration(seconds: 5));
   // macos_window_utils обновляет геометрию окна по таймеру после последнего кадра
   await tester.pump(Duration.zero);
   await tester.pumpWidget(const SizedBox());
   await tester.pump(const Duration(seconds: 1));
+}
+
+/// Локальная модель на экране первого запуска — кружком в её строке.
+Future<void> chooseLocal(WidgetTester tester, String name) async {
+  final radio = find.byWidgetPredicate((w) => w is MacosRadioButton && w.semanticLabel == name);
+  await tester.ensureVisible(radio);
+  await tester.pumpAndSettle();
+  await tester.tap(radio);
+  await tester.pumpAndSettle();
 }
 
 Future<void> press(WidgetTester tester, String label) async {
