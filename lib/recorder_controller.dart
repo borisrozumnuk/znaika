@@ -235,18 +235,30 @@ class RecorderController extends ChangeNotifier {
   bool get micMuted => _micMuted;
   bool get othersMuted => _othersMuted;
 
+  /// Кнопка показывает «выключен», только когда захват это подтвердил: иначе на экране
+  /// был бы выключенный микрофон, а звук писался бы.
   Future<void> toggleMute({required bool mic}) async {
     if (!recording || _disposed) return;
     final muted = !(mic ? _micMuted : _othersMuted);
+    final what = '${muted ? 'выключить' : 'включить'} ${mic ? 'микрофон' : 'звук собеседников'}';
+    if (debugRecorderDemo == null) {
+      var ok = false;
+      try {
+        ok = mic ? await MeetCapture.mute(mic: muted) : await MeetCapture.mute(system: muted);
+      } catch (e) {
+        logLine('Не удалось $what: $e');
+      }
+      if (!recording || _disposed) return;
+      if (!ok) {
+        _error = 'Не удалось $what. Попробуйте ещё раз.';
+        _updateScreen();
+        return;
+      }
+      logLine('${mic ? 'Микрофон' : 'Звук собеседников'} ${muted ? 'выключен' : 'включён'}');
+    }
+    _error = null;
     mic ? _micMuted = muted : _othersMuted = muted;
     _updateScreen();
-    if (debugRecorderDemo != null) return;
-    try {
-      final ok = mic ? await MeetCapture.mute(mic: muted) : await MeetCapture.mute(system: muted);
-      logLine('${mic ? 'Микрофон' : 'Звук собеседников'} ${muted ? 'выключен' : 'включён'}: $ok');
-    } catch (e) {
-      logLine('Не удалось ${muted ? 'выключить' : 'включить'} ${mic ? 'микрофон' : 'звук собеседников'}: $e');
-    }
   }
 
   Future<RecorderResult> _run(bool enabled, int? revision, Future<void> Function() action) async {
@@ -442,18 +454,24 @@ class RecorderController extends ChangeNotifier {
         final handedOff = Completer<void>();
         session.processing = summaryModelChoice
             .keepDownloadFor(model.local, () async {
-              final CaptureStopped stopped;
+              CaptureStopped stopped;
               try {
                 stopped = await MeetCapture.stop();
-              } catch (_) {
-                // Захват не остановился штатно. Записи больше нет, а экран и строка меню не
-                // должны остаться в «Идёт запись»: повторная остановка упала бы так же, и
-                // выйти можно было бы, только закрыв приложение. Что успело записаться,
-                // остаётся в папке встречи.
-                logLine('Запись не остановилась штатно: ${session.dir.path}');
-                _detach();
-                await session.cancel();
-                rethrow;
+              } catch (e) {
+                // Ответ на остановку не пришёл штатно. Захват уже не идёт: плагин первым делом
+                // отцепляет сессию и закрывает файлы. Экран и строка меню не должны остаться
+                // в «Идёт запись» — повторная остановка упала бы так же.
+                logLine('Запись не остановилась штатно ($e): ${session.dir.path}');
+                if (!session.hasAudio) {
+                  _detach();
+                  await session.cancel();
+                  session.removeFiles();
+                  rethrow;
+                }
+                // Звук на месте — встреча сохраняется и расшифровывается из файлов: хвоста
+                // записи у расшифровки на лету нет.
+                await session.cancelLive();
+                stopped = const CaptureStopped([], []);
               }
               _detach();
               try {
@@ -703,6 +721,9 @@ class _Recording {
     return [for (final u in transcript!.utterances) u.line];
   }
 
+  /// В папке есть звук встречи.
+  bool get hasAudio => ['mic.wav', 'system.wav'].any((name) => File('${dir.path}/$name').existsSync());
+
   // В папке неудавшейся попытки могут остаться WAV, которые sync примет за встречу.
   Future<void> discard() async {
     try {
@@ -710,6 +731,11 @@ class _Recording {
     } finally {
       await cancel();
     }
+    removeFiles();
+  }
+
+  /// Убрать папку встречи, которой не получилось: звук, meeting.json и саму папку.
+  void removeFiles() {
     try {
       for (final name in ['mic.wav', 'system.wav', 'meeting.json']) {
         final file = File('${dir.path}/$name');

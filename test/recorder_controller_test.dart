@@ -177,14 +177,49 @@ void main() {
     expectCommands(pause: true, stop: true);
   });
 
-  check('остановка с ошибкой захвата снимает запись: можно начать новую', (tester) async {
+  check('выключенный звук показывается только после подтверждения захвата', (tester) async {
     await recorder.start();
+    final confirmed = Completer<bool>();
+    replies['mute'] = confirmed.future;
+    final mute = recorder.toggleMute(mic: true);
+    await tester.pump();
+    expect(recorder.micMuted, isFalse);
+    confirmed.complete(true);
+    await mute;
+    expect(recorder.micMuted, isTrue);
+    replies['mute'] = Future.value(false);
+    await recorder.toggleMute(mic: true);
+    expect(recorder.micMuted, isTrue);
+    expect(recorder.error, 'Не удалось включить микрофон. Попробуйте ещё раз.');
+    replies['mute'] = Future.error(PlatformException(code: 'mute'));
+    await recorder.toggleMute(mic: false);
+    expect(recorder.othersMuted, isFalse);
+    expect(recorder.error, 'Не удалось выключить звук собеседников. Попробуйте ещё раз.');
+  });
+
+  check('остановка с ошибкой захвата сохраняет встречу из записанных файлов', (tester) async {
+    await recorder.start();
+    expect(File('${store.created.path}/mic.wav').existsSync(), isTrue);
+    replies['stop'] = Future.error(PlatformException(code: 'stop', message: 'Устройство пропало'));
+    final stop = recorder.stop();
+    await flushChannels(tester);
+    expect((await stop).error, isNull);
+    expect(recorded, hasLength(1));
+    // Расшифровка на лету без хвоста записи неполна — встреча расшифруется из файлов.
+    expect(live.cancelled, isTrue);
+    expectCommands(start: true);
+  });
+
+  check('остановка с ошибкой захвата без звука убирает папку: можно начать новую', (tester) async {
+    await recorder.start();
+    File('${store.created.path}/mic.wav').deleteSync();
     replies['stop'] = Future.error(PlatformException(code: 'stop', message: 'Устройство пропало'));
     final stop = recorder.stop();
     await flushChannels(tester);
     expect((await stop).error, 'Устройство пропало');
     expect(recorder.status, RecorderStatus.idle);
     expect(recorded, isEmpty);
+    expect(store.created.existsSync(), isFalse);
     expect(live.cancelled, isTrue);
     expectCommands(start: true);
     await tester.pump(const Duration(minutes: 1));
