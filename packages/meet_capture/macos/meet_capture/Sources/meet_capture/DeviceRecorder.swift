@@ -122,6 +122,11 @@ final class DeviceRecorder {
                 if time.mFlags.contains(.hostTimeValid) {
                     ring.addGap(frames: timeline.missingFrames(before: time.mHostTime, frames: frames))
                 }
+                // Звук канала выключен: время идёт, но вместо звука — тишина той же длины.
+                if pause.isMuted {
+                    ring.addGap(frames: frames)
+                    return
+                }
                 ring.write(input, firstBuffer: first, frames: frames, interleaved: interleaved)
             },
             "\(label): AudioDeviceCreateIOProcIDWithBlock"
@@ -168,6 +173,10 @@ final class DeviceRecorder {
         }
         pause.isPaused = paused
     }
+
+    /// Выключить звук канала (свой микрофон или собеседников): в отличие от паузы время
+    /// идёт, на место звука пишется тишина — дорожки каналов не разъезжаются.
+    func setMuted(_ muted: Bool) { pause.isMuted = muted }
 
     /// endHostTime — общий момент конца записи: до него дорожка дополняется тишиной.
     func stop(endHostTime: UInt64) {
@@ -241,13 +250,18 @@ final class DeviceRecorder {
     }
 }
 
-/// Пауза записи — читается в IOProc, меняется из канала Flutter.
+/// Пауза и выключенный звук канала — читаются в IOProc, меняются из канала Flutter.
 private final class PauseFlag {
     private let lock = NSLock()
     private var paused = false
+    private var muted = false
     var isPaused: Bool {
         get { lock.lock(); defer { lock.unlock() }; return paused }
         set { lock.lock(); paused = newValue; lock.unlock() }
+    }
+    var isMuted: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return muted }
+        set { lock.lock(); muted = newValue; lock.unlock() }
     }
 }
 

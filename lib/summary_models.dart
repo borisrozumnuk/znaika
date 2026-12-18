@@ -324,32 +324,56 @@ class SummaryModelsPanel extends StatelessWidget {
     final typography = MacosTheme.of(context).typography;
     return ListenableBuilder(
       listenable: Listenable.merge([modelManager, summaryModelChoice]),
-      builder: (context, _) => Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text('Модель для заметок', style: typography.title3),
-          const SizedBox(height: Gap.tiny),
-          Text(
-            'Локальные модели работают на Mac. Внешнему серверу передается текст. '
-            'Выбор действует для следующих заметок, заголовков и чата. '
-            'Начатые задачи продолжатся с прежней моделью',
-            style: typography.body.copyWith(color: secondaryLabel(context)),
-          ),
-          if (summaryModelChoice.unsaved) const UnsavedModelWarning(),
-          if (modelManager.error case final error?) ...[
-            const SizedBox(height: Gap.small),
-            Callout(text: error, kind: CalloutKind.warning),
+      builder: (context, _) {
+        final divider = MacosTheme.of(context).dividerColor;
+        final note = typography.callout.copyWith(color: secondaryLabel(context));
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (summaryModelChoice.unsaved) ...[const UnsavedModelWarning(), const SizedBox(height: Gap.small)],
+            if (modelManager.error case final error?) ...[
+              Callout(text: error, kind: CalloutKind.warning),
+              const SizedBox(height: Gap.small),
+            ],
+            // Модели для заметок — строками одной группы, как в Системных настройках.
+            const SectionHeader('Заметки и чат'),
+            GroupBox(
+              padding: const EdgeInsets.symmetric(horizontal: Gap.small),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final (i, model) in summaryModels.indexed) ...[
+                    if (i > 0) Container(height: 1, color: divider),
+                    _ModelRow(model),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: Gap.tiny + 2),
+            Text(
+              'Заметки, названия и ответы в чате пишет модель с галочкой. Остальные можно скачать заранее — '
+              'переключение не меняет готовые заметки, начатые допишутся прежней моделью.',
+              style: note,
+            ),
+            const SizedBox(height: Gap.group),
+            const ExternalModels(),
+            const SizedBox(height: Gap.group),
+            const SectionHeader('Распознавание · всегда на этом Mac'),
+            GroupBox(
+              padding: const EdgeInsets.symmetric(horizontal: Gap.small, vertical: Gap.tiny),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final (i, p) in basePackages.indexed) ...[
+                    if (i > 0) Container(height: 1, color: divider),
+                    PackageRow(package: p, state: modelManager.stateOf(p), speed: modelManager.speed),
+                  ],
+                ],
+              ),
+            ),
           ],
-          const SizedBox(height: Gap.group),
-          const SectionHeader('Локальные модели'),
-          for (final (i, model) in summaryModels.indexed) ...[
-            if (i > 0) const SizedBox(height: Gap.small),
-            _ModelRow(model),
-          ],
-          const SizedBox(height: Gap.group),
-          const ExternalModels(),
-        ],
-      ),
+        );
+      },
     );
   }
 }
@@ -377,17 +401,18 @@ class _ModelRow extends StatelessWidget {
           MacosIcon(
             CupertinoIcons.checkmark_alt,
             size: 15,
-            color: theme.primaryColor,
+            color: MacosColors.systemGreenColor.resolveFrom(context),
           ),
           const SizedBox(width: Gap.tiny),
           Text(
             'Используется',
-            style: typography.body.copyWith(color: theme.primaryColor),
+            style: typography.body.copyWith(color: secondaryLabel(context)),
           ),
         ],
       ),
       PackageStatus.ready => PushButton(
         controlSize: ControlSize.regular,
+        secondary: true,
         onPressed: () => summaryModelChoice.select(model),
         child: const Text('Выбрать'),
       ),
@@ -405,7 +430,7 @@ class _ModelRow extends StatelessWidget {
         controlSize: ControlSize.regular,
         secondary: true,
         onPressed: () => summaryModelChoice.download(model),
-        child: Text(state.received > 0 ? 'Докачать' : 'Скачать'),
+        child: Text(state.received > 0 ? 'Докачать' : 'Скачать · ${formatBytes(model.package.size)}'),
       ),
     };
 
@@ -434,19 +459,9 @@ class _ModelRow extends StatelessWidget {
           )
         : null;
 
-    return Container(
-      padding: const EdgeInsets.all(Gap.small),
-      decoration: BoxDecoration(
-        color: inUse
-            ? theme.primaryColor.withValues(
-                alpha: isDark(context) ? 0.16 : 0.08,
-              )
-            : null,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(
-          color: inUse ? theme.primaryColor : theme.dividerColor,
-        ),
-      ),
+    // Строка группы «Заметки и чат»: выбранная — с галочкой «Используется».
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: Gap.related + 2),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [

@@ -119,3 +119,55 @@ String formatEta(double seconds) {
       ? '$minutes мин'
       : '${minutes ~/ 60} ч ${minutes % 60} мин';
 }
+
+/// Модель распознавания: название, размер, лицензия; пока не скачана — полоса загрузки и статус.
+class PackageRow extends StatelessWidget {
+  const PackageRow({super.key,
+    required this.package,
+    required this.state,
+    required this.speed,
+  });
+
+  final ModelPackage package;
+  final PackageState state;
+  final double speed;
+
+  @override
+  Widget build(BuildContext context) {
+    final typography = MacosTheme.of(context).typography;
+    final fraction = package.size == 0 ? 0.0 : state.received / package.size;
+    final failed = state.status == PackageStatus.failed;
+    final ready = state.status == PackageStatus.ready;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: Gap.tiny + 2),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ModelTitleLine(title: package.title, size: package.size),
+          const SizedBox(height: Gap.line),
+          ModelLicenseLine(description: package.description, ready: ready),
+          // У скачанной — только «скачана» в строке выше, без полосы и статуса.
+          if (!ready) ...[
+            const SizedBox(height: Gap.related),
+            ProgressBar(
+              value: state.status == PackageStatus.checking
+                  ? 0
+                  : (fraction * 100).clamp(0, 100).toDouble(),
+              height: 4,
+            ),
+            const SizedBox(height: Gap.tiny),
+            Text(
+              modelStatusText(package, state, speed),
+              style: typography.callout.copyWith(
+                color: failed
+                    ? MacosColors.systemRedColor.resolveFrom(context)
+                    : secondaryLabel(context),
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
