@@ -180,10 +180,18 @@ void main() {
 
   Finder nav(String label) => find.byWidgetPredicate((w) => w is NavItem && w.label == label);
 
+  // Смотрят ли на окно; false — Znaika не активна или окно спрятано.
+  var looking = true;
+
   Future<void> openWindow(WidgetTester tester, {bool withIcon = false}) async {
     windowSize(tester);
     if (withIcon) menuBarSetting.set(true);
-    await tester.pumpWidget(MacosApp(home: HomePage(startLive: (_) async => _SilentLive())));
+    looking = true;
+    await tester.pumpWidget(
+      MacosApp(
+        home: HomePage(startLive: (_) async => _SilentLive(), lookingAtWindow: () => looking),
+      ),
+    );
     await waitFor(tester, find.text('Прошлая встреча'));
   }
 
@@ -512,6 +520,53 @@ void main() {
     }
     expectIcon('idle', ['start']);
     expect(await beforeExit!(), isTrue);
+    await closeWindow(tester);
+  }, variant: macOS);
+
+  testWidgets('старт из иконки, пока на окно не смотрят, — во «Встречах» запись, а не последняя встреча', (
+    tester,
+  ) async {
+    await models.start();
+    await openWindow(tester, withIcon: true);
+    await tester.tap(find.text('Прошлая встреча').first);
+    await waitFor(tester, find.byType(MeetingView));
+
+    // Знайка не активна: старт из строки меню во время звонка
+    looking = false;
+    await selectIcon('start');
+    looking = true;
+    await waitFor(tester, recordingNow);
+    expect(find.byType(MeetingView), findsNothing);
+    final stopped = selectIcon('stop');
+    await waitFor(tester, find.text('Встреча без речи'));
+    await stopped;
+
+    // На окно смотрят — открытая встреча остаётся
+    await tester.tap(find.text('Прошлая встреча').first);
+    await waitFor(tester, find.byType(MeetingView));
+    await selectIcon('start');
+    await tester.pump();
+    expect(tester.widget<MeetingView>(find.byType(MeetingView)).meeting.title, 'Прошлая встреча');
+    expect(recordingNow, findsNothing);
+
+    // Из чата раздел не меняется, но «Встречи» встречают записью
+    final secondStop = selectIcon('stop');
+    await waitFor(tester, find.text('Встреча без речи'), expected: findsNWidgets(2));
+    await secondStop;
+    await tester.tap(nav('Спросить'));
+    await waitFor(tester, find.byType(ChatPage));
+    looking = false;
+    await selectIcon('start');
+    looking = true;
+    await waitFor(tester, find.byType(SidebarRecordButton));
+    expectIcon('recording', ['pause', 'stop']);
+    expect(find.byType(ChatPage), findsOneWidget);
+    await tester.tap(nav('Встречи'));
+    await waitFor(tester, recordingNow);
+    expect(find.byType(MeetingView), findsNothing);
+    final lastStop = selectIcon('stop');
+    await waitFor(tester, find.text('Встреча без речи'), expected: findsNWidgets(3));
+    await lastStop;
     await closeWindow(tester);
   }, variant: macOS);
 }
