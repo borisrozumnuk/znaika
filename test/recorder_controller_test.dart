@@ -26,10 +26,12 @@ void main() {
 
   late List<({RecordedMeeting meeting, bool open})> recorded;
   Completer<void>? processing;
+  var onScreen = false;
 
   void setup(WidgetTester tester) {
     recorded = [];
     processing = null;
+    onScreen = false;
     failLive = false;
     replies = {};
     mockCapture(tester.binding.defaultBinaryMessenger, replies: replies);
@@ -42,6 +44,7 @@ void main() {
         return live;
       },
       now: tester.binding.clock.now,
+      recordingOnScreen: () => onScreen,
       onRecorded: (meeting, {required open}) async {
         recorded.add((meeting: meeting, open: open));
         await processing?.future;
@@ -174,6 +177,37 @@ void main() {
     expectCommands(pause: true, stop: true);
   });
 
+  check('остановка с ошибкой захвата снимает запись: можно начать новую', (tester) async {
+    await recorder.start();
+    replies['stop'] = Future.error(PlatformException(code: 'stop', message: 'Устройство пропало'));
+    final stop = recorder.stop();
+    await flushChannels(tester);
+    expect((await stop).error, 'Устройство пропало');
+    expect(recorder.status, RecorderStatus.idle);
+    expect(recorded, isEmpty);
+    expect(live.cancelled, isTrue);
+    expectCommands(start: true);
+    await tester.pump(const Duration(minutes: 1));
+    expect(recorder.elapsed.value, Duration.zero);
+    replies.remove('stop');
+    live = FakeLiveTranscriber();
+    expect((await recorder.start()).error, isNull);
+    expectCommands(pause: true, stop: true);
+  });
+
+  for (final shown in [false, true]) {
+    check('автоостановка открывает встречу, только если на экране запись (${shown ? 'на экране' : 'другой экран'})',
+        (tester) async {
+      onScreen = shown;
+      live.loaded.complete();
+      await recorder.start();
+      await tester.pump(const Duration(minutes: 10));
+      await tester.pump(const Duration(minutes: 1));
+      await flushChannels(tester);
+      expect(recorded.single.open, shown);
+    });
+  }
+
   check('ошибка запуска после открытия устройств освобождает захват до следующего старта', (tester) async {
     store.writeError = const FileSystemException('No space left on device', '/private/meeting.json');
     final stopped = Completer<Object?>();
@@ -183,7 +217,7 @@ void main() {
     expectCommands();
     stopped.complete({'files': [], 'tail': {}});
     await flushChannels(tester);
-    expect((await start).error, 'не удалось сохранить встречу. проверьте доступ к папке и свободное место на диске');
+    expect((await start).error, 'Не удалось сохранить встречу. Проверьте доступ к папке и свободное место на диске.');
     expect(live.cancelled, isTrue);
     expect(recorded, isEmpty);
     expectCommands(start: true);

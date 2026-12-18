@@ -655,6 +655,8 @@ class _RecorderPageState extends State<RecorderPage> {
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           Text.rich(
+            // По ключу тесты узнают, что на экране — идущая запись или пауза.
+            key: ValueKey(paused ? RecorderStatus.paused : RecorderStatus.recording),
             TextSpan(
               style: secondary,
               children: [
