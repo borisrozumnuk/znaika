@@ -4,12 +4,14 @@ import 'package:flutter/foundation.dart';
 
 import 'settings_file.dart';
 
+/// «Показывать Znaika в строке меню» (Настройки → Основные); по умолчанию выключено.
+/// Хранится в settings.json рядом с остальными настройками.
 class MenuBarSetting extends ChangeNotifier {
   MenuBarSetting(this.settingsFile) {
     try {
       _enabled = readSettings(settingsFile)['showInMenuBar'] == true;
     } on FileSystemException {
-      // если настройки недоступны, иконку не показываем
+      // Настройки недоступны — значок не показываем.
     }
   }
 

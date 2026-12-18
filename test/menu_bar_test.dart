@@ -96,14 +96,14 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
     expect(calls.last.method, 'hide');
     bar = RecordingMenuBar(recorder);
-    expect(menu()['tooltip'], 'Znaika - идет запись 00:00:03');
+    expect(menu()['tooltip'], 'Znaika — идёт запись 00:00:03');
   });
 
   check('ход часов сохраняет открытое меню, пауза исключается из длительности', (tester) async {
     await recorder.start();
     final version = menu()['version'];
     expect(menu()['dot'], 'red');
-    expect(menu()['tooltip'], 'Znaika - идет запись 00:00:00');
+    expect(menu()['tooltip'], 'Znaika — идёт запись 00:00:00');
     expect(menu()['items'], [
       {'label': 'Начать новую запись', 'action': 'start', 'enabled': false},
       {'label': 'Пауза', 'action': 'pause', 'enabled': true},
@@ -111,11 +111,11 @@ void main() {
     ]);
     await tester.pump(const Duration(seconds: 12));
     expect(calls.last.method, 'tooltip');
-    expect(calls.last.arguments, 'Znaika - идет запись 00:00:12');
+    expect(calls.last.arguments, 'Znaika — идёт запись 00:00:12');
     await select('pause', version: version);
     await tester.pump(const Duration(seconds: 30));
     expect(menu()['dot'], 'yellow');
-    expect(menu()['tooltip'], 'Znaika - пауза 00:00:12');
+    expect(menu()['tooltip'], 'Znaika — пауза 00:00:12');
     expect(menu()['items'], [
       {'label': 'Начать новую запись', 'action': 'start', 'enabled': false},
       {'label': 'Продолжить', 'action': 'resume', 'enabled': true},
@@ -123,11 +123,11 @@ void main() {
     ]);
     await select('resume');
     await tester.pump(const Duration(seconds: 5));
-    expect(calls.last.arguments, 'Znaika - идет запись 00:00:17');
+    expect(calls.last.arguments, 'Znaika — идёт запись 00:00:17');
     await tester.pump(const Duration(seconds: 3582));
-    expect(calls.last.arguments, 'Znaika - идет запись 00:59:59');
+    expect(calls.last.arguments, 'Znaika — идёт запись 00:59:59');
     await tester.pump(const Duration(seconds: 1));
-    expect(calls.last.arguments, 'Znaika - идет запись 01:00:00');
+    expect(calls.last.arguments, 'Znaika — идёт запись 01:00:00');
   });
 
   check('остановка из старого меню не срабатывает после переподключения и в следующей записи', (tester) async {
@@ -138,7 +138,7 @@ void main() {
     await tester.pump(const Duration(seconds: 4));
     expect(calls.last.method, 'hide');
     bar = RecordingMenuBar(recorder);
-    expect(menu()['tooltip'], 'Znaika - идет запись 00:00:04');
+    expect(menu()['tooltip'], 'Znaika — идёт запись 00:00:04');
     await select('stop', version: oldVersion);
     await tester.pump();
     expect(recorder.canStop, isTrue);
@@ -152,7 +152,7 @@ void main() {
     await select('start');
     await select('stop', version: version);
     await tester.pump();
-    expect(menu()['tooltip'], 'Znaika - идет запись 00:00:00');
+    expect(menu()['tooltip'], 'Znaika — идёт запись 00:00:00');
     expect(recorder.canStop, isTrue);
     expect(opened, [false]);
   });
@@ -189,7 +189,7 @@ void main() {
     final notifications = calls.where((c) => c.method == 'notify');
     expect(notifications.single.arguments, {
       'title': 'Долгая тишина',
-      'body': 'Еще минута тишины, и запись остановится',
+      'body': 'Ещё минута тишины, и запись остановится.',
     });
     await tester.pump(const Duration(seconds: 59));
     expect(notifications, hasLength(1));

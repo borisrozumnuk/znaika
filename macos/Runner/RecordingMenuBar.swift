@@ -46,7 +46,7 @@ final class RecordingMenuBar: NSObject, NSMenuDelegate, UNUserNotificationCenter
           NSStatusBar.system.removeStatusItem(item)
         }
       case "requestPermission":
-        // первое включение запускает запрос один раз, даже если иконку уже скрыли
+        // Первое включение запрашивает разрешение один раз, даже если значок уже скрыли.
         Task {
           let center = UNUserNotificationCenter.current()
           let settings = await center.notificationSettings()
@@ -88,18 +88,27 @@ final class RecordingMenuBar: NSObject, NSMenuDelegate, UNUserNotificationCenter
     }
     statusItem?.button?.toolTip = tooltip
     let color: NSColor = dot == "red" ? .systemRed : dot == "yellow" ? .systemYellow : .white
+    // Пауза отличается от записи не только цветом, но и формой — двумя полосками:
+    // красный и жёлтый различают не все.
+    let paused = dot == "yellow"
     statusItem?.button?.image = NSImage(size: NSSize(width: 20, height: 20), flipped: false) { rect in
       NSApp.applicationIconImage.draw(in: rect)
-      let dot = NSBezierPath(ovalIn: NSRect(x: 12, y: 1, width: 7, height: 7))
+      let mark = NSBezierPath()
+      if paused {
+        mark.appendRect(NSRect(x: 12, y: 0.5, width: 3, height: 8))
+        mark.appendRect(NSRect(x: 16, y: 0.5, width: 3, height: 8))
+      } else {
+        mark.appendOval(in: NSRect(x: 12, y: 1, width: 7, height: 7))
+      }
       color.setFill()
-      dot.fill()
+      mark.fill()
       NSColor.black.setStroke()
-      dot.stroke()
+      mark.stroke()
       return true
     }
   }
 
-  // пункты и версия фиксируются при открытии и остаются прежними до выбора
+  // Пункты и номер меню фиксируются при открытии и не меняются до выбора.
   func menuNeedsUpdate(_ menu: NSMenu) {
     menu.items = items
   }

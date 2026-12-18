@@ -25,7 +25,7 @@ class RecordedMeeting {
     this.readSavedSummary,
   });
 
-  /// null при возобновлении, если прежний профиль недоступен
+  /// Чем писать заметки; null при возобновлении, если прежний профиль недоступен.
   final MeetingModel? model;
   final Future<String?> Function()? readSavedSummary;
 
@@ -56,8 +56,11 @@ class RecordedMeeting {
 /// сколько идёт («12:34»), с какого времени («14:05»), на паузе ли.
 typedef RecordingStatus = ({String? title, String elapsed, String since, bool paused});
 
+/// Нет записи, идёт запись или пауза.
 enum RecorderStatus { idle, recording, paused }
 
+/// Итог команды записи: [skipped] — команда сейчас недоступна или устарела (её построили
+/// при другой [RecorderController.revision]), [error] — что пошло не так.
 class RecorderResult {
   const RecorderResult._({this.skipped = false, this.error});
 
@@ -65,13 +68,17 @@ class RecorderResult {
   final String? error;
 }
 
-/// оповещает об изменении доступных команд, независимо от звука и часов
+/// Запись встречи — одна на всё окно. Ею управляют экран записи, меню «Встреча», список
+/// встреч, автоостановка и строка меню macOS (docs/spec/menu-bar-recording.md).
+/// Слушатели узнают о смене доступных команд; уровни звука, часы и расшифровка на лету —
+/// в [screen] и [elapsed], чтобы строка меню не перестраивалась каждый кадр.
 class RecorderController extends ChangeNotifier {
   RecorderController({
     required this.store,
     required this.onRecorded,
     this.startLive = LiveTranscriber.start,
     this.now = DateTime.now,
+    this.recordingOnScreen = _never,
   }) {
     if (debugRecorderDemo case final demo?) {
       final session = _current = _Recording(Directory(''))
@@ -94,6 +101,13 @@ class RecorderController extends ChangeNotifier {
   final Future<LiveTranscriber> Function(String) startLive;
   final DateTime Function() now;
 
+  /// Открыт ли сейчас экран записи. Автоостановка открывает записанную встречу только
+  /// тогда: на неё смотрят. Иначе человек читает другую встречу или чат, и уводить его
+  /// оттуда, когда он ничего не нажимал, нельзя.
+  final bool Function() recordingOnScreen;
+
+  static bool _never() => false;
+
   RecorderStatus _status = RecorderStatus.idle;
   RecorderStatus get status => _status;
   bool get recording => status != RecorderStatus.idle;
@@ -104,7 +118,8 @@ class RecorderController extends ChangeNotifier {
   bool _disposed = false;
   int _revision = 0;
 
-  /// зафиксировать при построении кнопки или меню и передать при нажатии
+  /// Растёт с каждой сменой состояния. Кнопка или меню запоминают её при построении
+  /// и передают с командой: команда устаревшего состояния не выполняется.
   int get revision => _revision;
   String? _error;
   String? get error => _error;
@@ -245,12 +260,13 @@ class RecorderController extends ChangeNotifier {
       await action();
       return const RecorderResult._();
     } catch (e) {
-      logLine('ошибка управления записью: $e');
+      logLine('Ошибка управления записью: $e');
       _error = switch (e) {
         PlatformException(message: final message?) when message.isNotEmpty => message,
         _CaptureLost() => e.toString(),
-        FileSystemException() => 'не удалось сохранить встречу. проверьте доступ к папке и свободное место на диске',
-        _ => 'не удалось выполнить команду записи. попробуйте еще раз',
+        FileSystemException() => 'Не удалось сохранить встречу. Проверьте доступ к папке и свободное место на диске.',
+        // Причина — в сообщении, а не только в журнале: по ней понятно, что исправить.
+        _ => 'Не удалось выполнить команду записи: $e. Попробуйте ещё раз.',
       };
       return RecorderResult._(error: _error);
     } finally {
@@ -286,8 +302,8 @@ class RecorderController extends ChangeNotifier {
       if (_current case final session?) store.setNoteTemplate(session.dir, id);
       _templateId = id;
     } on FileSystemException catch (e) {
-      logLine('не удалось сохранить шаблон заметок: $e');
-      _error = 'не удалось сохранить шаблон заметок. проверьте доступ к папке встречи и свободное место на диске';
+      logLine('Не удалось сохранить шаблон заметок: $e');
+      _error = 'Не удалось сохранить шаблон заметок. Проверьте доступ к папке встречи и свободное место на диске.';
     }
     _updateScreen();
   }
@@ -339,7 +355,7 @@ class RecorderController extends ChangeNotifier {
   Duration _pausedTotal = Duration.zero;
   Timer? _clock;
 
-  // изображение уровней и расшифровка нужны только экрану записи
+  // Уровни звука и расшифровка нужны только экрану записи.
   final _screen = ValueNotifier(0);
   Listenable get screen => _screen;
   void _updateScreen() {
@@ -373,7 +389,7 @@ class RecorderController extends ChangeNotifier {
       _warnings.add(null);
     } else if (!time.isBefore(_autoStopAt!)) {
       logLine('Запись остановлена: тишина ${silenceLimit.inSeconds} с');
-      unawaited(stop());
+      unawaited(stop(open: recordingOnScreen()));
     }
   }
 
@@ -421,11 +437,24 @@ class RecorderController extends ChangeNotifier {
         final session = _current!;
         final model = MeetingModel.current(summaryModelChoice);
         final typed = title.text.trim();
-        // передача заканчивается раньше обработки, защита модели нужна до самого конца
+        // Передача встречи заканчивается раньше обработки, а модель нельзя удалять до
+        // самого конца обработки.
         final handedOff = Completer<void>();
         session.processing = summaryModelChoice
             .keepDownloadFor(model.local, () async {
-              final stopped = await MeetCapture.stop();
+              final CaptureStopped stopped;
+              try {
+                stopped = await MeetCapture.stop();
+              } catch (_) {
+                // Захват не остановился штатно. Записи больше нет, а экран и строка меню не
+                // должны остаться в «Идёт запись»: повторная остановка упала бы так же, и
+                // выйти можно было бы, только закрыв приложение. Что успело записаться,
+                // остаётся в папке встречи.
+                logLine('Запись не остановилась штатно: ${session.dir.path}');
+                _detach();
+                await session.cancel();
+                rethrow;
+              }
               _detach();
               try {
                 await session.finish(store, stopped, model, summarize, title: typed.isEmpty ? untitledMeeting : typed);
@@ -457,7 +486,7 @@ class RecorderController extends ChangeNotifier {
     }
     final session = _current!;
     stdout.writeln('SELFTEST mic=${session.started?.micDevice} bluetooth=${session.started?.micIsBluetooth}');
-    // ZNAIKA_SELFTEST_PAUSE=5-10 - пауза с 5-й по 10-ю секунду записи
+    // ZNAIKA_SELFTEST_PAUSE=5-10 — пауза с 5-й по 10-ю секунду записи.
     final interval = RegExp(r'^(\d+)-(\d+)$').firstMatch(pauseInterval ?? '');
     final commands = <Future<RecorderResult>>[];
     if (interval != null) {
@@ -487,7 +516,7 @@ class RecorderController extends ChangeNotifier {
     final full = Platform.environment['ZNAIKA_FULL'] == '1';
     final results = [
       ...await Future.wait(commands),
-      // автоостановка могла уже передать эту встречу на обработку
+      // Автоостановка могла уже передать эту встречу на обработку.
       if (session.processing == null && _current == session) await stop(summarize: full),
     ];
     await session.processing;
@@ -594,7 +623,7 @@ class _Recording {
         update();
       }),
     );
-    // после сбоя распознавания продолжаем читать звук, иначе он копится в плагине до остановки
+    // После сбоя распознавания звук всё равно читаем: иначе он копится в плагине до остановки.
     _audio = MeetCapture.audio.listen((chunk) => live?.feed(chunk.channel, chunk.samples));
   }
 
@@ -674,7 +703,7 @@ class _Recording {
     return [for (final u in transcript!.utterances) u.line];
   }
 
-  // в папке неудавшейся попытки могут остаться WAV, которые sync примет за встречу
+  // В папке неудавшейся попытки могут остаться WAV, которые sync примет за встречу.
   Future<void> discard() async {
     try {
       if (started != null) await MeetCapture.stop();

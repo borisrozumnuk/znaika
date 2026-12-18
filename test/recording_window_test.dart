@@ -17,6 +17,7 @@ import 'package:znaika/meeting_view.dart';
 import 'package:znaika/meetings.dart';
 import 'package:znaika/model_manager.dart';
 import 'package:znaika/model_manifest.dart';
+import 'package:znaika/recorder_controller.dart';
 import 'package:znaika/transcriber.dart';
 import 'package:znaika/window_shell.dart';
 
@@ -33,9 +34,8 @@ class _Models extends ModelManager {
   }
 
   @override
-  PackageState stateOf(ModelPackage p) => installed
-      ? PackageState(PackageStatus.ready, received: p.size)
-      : const PackageState(PackageStatus.missing);
+  PackageState stateOf(ModelPackage p) =>
+      installed ? PackageState(PackageStatus.ready, received: p.size) : const PackageState(PackageStatus.missing);
 }
 
 class _SilentLive extends Fake implements LiveTranscriber {
@@ -151,7 +151,10 @@ void main() {
   void expectIcon(String dot, List<String> actions) {
     final menu = icon();
     expect(menu['dot'], dot);
-    expect([for (final item in menu['items']) if (item['enabled']) item['action']], actions);
+    expect([
+      for (final item in menu['items'])
+        if (item['enabled']) item['action'],
+    ], actions);
   }
 
   Future<void> selectIcon(String action) async {
@@ -184,11 +187,16 @@ void main() {
     await waitFor(tester, find.text('Прошлая встреча'));
   }
 
+  // Без записи на экране записи — «Начать запись».
+  Finder idleNow() => find.byWidgetPredicate(
+    (w) => w.key is ValueKey<(String, int)> && (w.key! as ValueKey<(String, int)>).value.$1 == 'start',
+  );
+
   Future<void> openPrevious(WidgetTester tester) async {
     await openWindow(tester);
     await tester.tap(find.text('Прошлая встреча').first);
     await waitFor(tester, find.byType(MeetingView));
-    expect(find.text('Начать запись'), findsNothing);
+    expect(idleNow(), findsNothing);
   }
 
   /// Кнопки экрана записи: ключ — команда и ревизия контроллера на момент построения.
@@ -199,19 +207,21 @@ void main() {
     },
   );
 
-  // идёт запись — у уровня микрофона его название; на паузе — «на паузе» в строке под названием
-  final recordingNow = find.text('Вы · Тестовый микрофон');
-  final pausedNow = find.textContaining(RegExp(r'с \d\d:\d\d · на паузе'), findRichText: true);
+  // Строка под названием на экране записи помечена состоянием: идёт запись или пауза.
+  final recordingNow = find.byKey(const ValueKey(RecorderStatus.recording));
+  final pausedNow = find.byKey(const ValueKey(RecorderStatus.paused));
 
   Future<void> changeTemplate(WidgetTester tester, String name) async {
-    await tester.tap(find.text('Рабочая встреча'));
+    await tester.tap(find.byType(NoteTemplatePicker));
     await tester.pumpAndSettle();
     await tester.tap(find.text(name).last);
     await tester.pumpAndSettle();
     expect(find.text(name), findsOneWidget);
   }
 
-  testWidgets('флажок сразу меняет видимость иконки и запрашивает разрешение только при первом включении', (tester) async {
+  testWidgets('флажок сразу меняет видимость иконки и запрашивает разрешение только при первом включении', (
+    tester,
+  ) async {
     await openPrevious(tester);
     expect(calls, isEmpty);
     await select('Настройки…');
@@ -315,7 +325,9 @@ void main() {
     await closeWindow(tester);
   }, variant: macOS);
 
-  testWidgets('старт из иконки сбрасывает предварительный выбор, остановка в окне открывает встречу с новым шаблоном', (tester) async {
+  testWidgets('старт из иконки сбрасывает предварительный выбор, остановка в окне открывает встречу с новым шаблоном', (
+    tester,
+  ) async {
     await openWindow(tester, withIcon: true);
     expectIcon('white', ['start']);
     await tester.tap(find.byType(SidebarRecordButton));
@@ -406,7 +418,9 @@ void main() {
     await closeWindow(tester);
   }, variant: macOS);
 
-  testWidgets('отказ в доступе к микрофону виден в окне, уведомление приходит только для запуска из иконки', (tester) async {
+  testWidgets('отказ в доступе к микрофону виден в окне, уведомление приходит только для запуска из иконки', (
+    tester,
+  ) async {
     const denial = 'доступ к микрофону не выдан';
     messenger.setMockMethodCallHandler(const MethodChannel('meet_capture'), (call) async {
       throw PlatformException(code: 'permission', message: denial);
@@ -416,7 +430,7 @@ void main() {
     await waitFor(tester, button('start'));
     await tester.tap(button('start'));
     await waitFor(tester, find.text(denial));
-    expect(find.text('Начать запись'), findsOneWidget);
+    expect(idleNow(), findsOneWidget);
     expect(menuItem('Начать запись')['enabled'], isTrue);
     final notifications = calls.where((call) => call.method == 'notify');
     expect(notifications, isEmpty);

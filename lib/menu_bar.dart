@@ -6,13 +6,17 @@ import 'app_globals.dart';
 import 'log.dart';
 import 'recorder_controller.dart';
 
+/// Значок Znaika в строке меню macOS (канал `znaika/menuBar`, RecordingMenuBar.swift):
+/// цвет точки — состояние записи, подсказка — длительность, в меню — начать, пауза
+/// и остановить. Команды идут в тот же [RecorderController], что и у окна, и не меняют
+/// открытый экран (docs/spec/menu-bar-recording.md).
 class RecordingMenuBar {
   RecordingMenuBar(this.recorder, {bool requestPermission = false}) {
     _channel.setMethodCallHandler(_select);
     recorder.addListener(_show);
     recorder.elapsed.addListener(_tick);
     _warnings = recorder.silenceWarnings.listen((_) {
-      _notify('Долгая тишина', 'Еще минута тишины, и запись остановится');
+      _notify('Долгая тишина', 'Ещё минута тишины, и запись остановится.');
     });
     _show();
     if (requestPermission) _send('requestPermission');
@@ -20,7 +24,8 @@ class RecordingMenuBar {
 
   final RecorderController recorder;
   static const _channel = MethodChannel('znaika/menuBar');
-  // при повторном подключении состояние записи могло остаться тем же
+  // Номер показанного меню: выбор из старого меню не выполняется. Общий для всех
+  // подключений — после повторного подключения состояние записи могло остаться тем же.
   static int _lastVersion = 0;
   late int _version;
   late int _revision;
@@ -56,16 +61,16 @@ class RecordingMenuBar {
     } on PlatformException catch (error) {
       logLine('Строка меню, $method: ${error.code}');
     } on MissingPluginException {
-      // в отсутствие адаптера управление остается в окне
+      // Нет нативной части (тесты) — управление остаётся в окне.
     }
   }
 
   String get _tooltip {
     if (!recorder.recording) return 'Znaika';
-    final state = recorder.paused ? 'пауза' : 'идет запись';
+    final state = recorder.paused ? 'пауза' : 'идёт запись';
     final time = recorder.elapsed.value;
     String two(int n) => n.toString().padLeft(2, '0');
-    return 'Znaika - $state ${two(time.inHours)}:${two(time.inMinutes % 60)}:${two(time.inSeconds % 60)}';
+    return 'Znaika — $state ${two(time.inHours)}:${two(time.inMinutes % 60)}:${two(time.inSeconds % 60)}';
   }
 
   void _tick() {

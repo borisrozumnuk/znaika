@@ -54,7 +54,11 @@ class _HomePageState extends State<HomePage> {
     onRecorded: _processRecording,
     startLive: widget.startLive,
     now: widget.now,
+    recordingOnScreen: () => _recorderOnScreen,
   );
+
+  /// На экране — запись: не открыт ни раздел, ни встреча.
+  bool get _recorderOnScreen => _settings == null && !_tasksOpen && !_chatShown && _selected == null;
 
   /// Иконка Znaika в строке меню macOS — если включена в настройках.
   RecordingMenuBar? _menuBar;
