@@ -279,29 +279,32 @@ void main() {
     await closeWindow(tester);
   }, variant: macOS);
 
-  testWidgets('старт из меню "Встреча", пауза в окне и остановка из меню открывают одну новую встречу', (tester) async {
-    await openPrevious(tester);
-    await select('Начать запись');
-    await waitFor(tester, recordingNow);
-    expect(menuItem('Остановить запись')['enabled'], isTrue);
-    await tester.tap(button('pause'));
-    await tester.pump();
-    expect(pausedNow, findsOneWidget);
-    await tester.tap(find.text('Прошлая встреча').first);
-    await waitFor(tester, find.byType(MeetingView));
-    expect(pausedNow, findsNothing);
-    await select('Остановить запись');
+  testWidgets(
+    'старт из меню "Встреча", пауза в окне и остановка из меню: одна новая встреча, прошлая остаётся открытой',
+    (tester) async {
+      await openPrevious(tester);
+      await select('Начать запись');
+      await waitFor(tester, recordingNow);
+      expect(menuItem('Остановить запись')['enabled'], isTrue);
+      await tester.tap(button('pause'));
+      await tester.pump();
+      expect(pausedNow, findsOneWidget);
+      await tester.tap(find.text('Прошлая встреча').first);
+      await waitFor(tester, find.byType(MeetingView));
+      expect(pausedNow, findsNothing);
+      await select('Остановить запись');
 
-    // одна встреча в боковой панели и ее заголовок в открытом окне
-    await waitFor(tester, find.text('Встреча без речи'));
-    await waitFor(tester, find.textContaining('17 с'));
-    expect(find.text('Встреча без речи'), findsNWidgets(2));
-    expect(find.text('Прошлая встреча'), findsOneWidget);
-    expect(button('pause'), findsNothing);
-    expect(menuItem('Начать запись')['enabled'], isTrue);
-    expect(File('$dir/transcript.md').existsSync(), isTrue);
-    await closeWindow(tester);
-  }, variant: macOS);
+      // одна новая встреча в списке; остановка из меню не уводит от прошлой встречи
+      await waitFor(tester, find.text('Встреча без речи'));
+      expect(find.text('Встреча без речи'), findsOneWidget);
+      expect(tester.widget<MeetingView>(find.byType(MeetingView)).meeting.title, 'Прошлая встреча');
+      expect(button('pause'), findsNothing);
+      expect(menuItem('Начать запись')['enabled'], isTrue);
+      expect(File('$dir/transcript.md').existsSync(), isTrue);
+      await closeWindow(tester);
+    },
+    variant: macOS,
+  );
 
   testWidgets('отпускание кнопки после команды из иконки не продолжает и не начинает запись', (tester) async {
     await openWindow(tester, withIcon: true);
@@ -480,6 +483,36 @@ void main() {
     expect(recordingFlags, [true, false]);
     await closeWindow(tester);
     expect(beforeExit, isNull);
+  }, variant: macOS);
+
+  testWidgets('выход, пока запись ещё запускается, отменяется', (tester) async {
+    const system = MethodChannel('znaika/system');
+    messenger.setMockMethodCallHandler(system, (call) async => call.method == 'confirmQuit' ? true : null);
+    addTearDown(() => messenger.setMockMethodCallHandler(system, null));
+    final permission = Completer<Object?>();
+    messenger.setMockMethodCallHandler(const MethodChannel('meet_capture'), (call) async {
+      if (call.method == 'start') return permission.future;
+      if (call.method == 'stop') return {'files': []};
+      throw MissingPluginException(call.method);
+    });
+    await models.start();
+    await openWindow(tester, withIcon: true);
+    final starting = selectIcon('start');
+    await tester.pump();
+    bool? allowed;
+    unawaited(beforeExit!().then((value) => allowed = value));
+    await tester.pump(const Duration(seconds: 11));
+    expect(allowed, isFalse);
+    permission.completeError(PlatformException(code: 'start', message: 'Нет доступа к микрофону'));
+    var started = false;
+    unawaited(starting.then((_) => started = true));
+    for (var i = 0; i < 100 && !started; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expectIcon('idle', ['start']);
+    expect(await beforeExit!(), isTrue);
+    await closeWindow(tester);
   }, variant: macOS);
 }
 

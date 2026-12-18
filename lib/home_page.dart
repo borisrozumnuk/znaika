@@ -57,7 +57,8 @@ class _HomePageState extends State<HomePage> {
     recordingOnScreen: () => _recorderOnScreen,
   );
 
-  /// На экране — запись: не открыт ни раздел, ни встреча.
+  /// На экране — запись: не открыт ни раздел, ни встреча. Только тогда остановленная
+  /// запись открывается сама; с другой встречи, чата или раздела она не уводит.
   bool get _recorderOnScreen => _settings == null && !_tasksOpen && !_chatShown && _selected == null;
 
   /// Иконка Znaika в строке меню macOS — если включена в настройках.
@@ -346,7 +347,7 @@ class _HomePageState extends State<HomePage> {
   void _onRecordingChanged() {
     setState(() {});
     // Запись идёт, начинается или сохраняется — закрытие окна её не прерывает: окно
-    // только прячется (MainFlutterWindow.windowShouldClose).
+    // только прячется (MainFlutterWindow.close).
     final recording = _recorder.recording || _recorder.busy;
     if (recording != _recordingSent) {
       _recordingSent = recording;
@@ -373,6 +374,12 @@ class _HomePageState extends State<HomePage> {
     for (var i = 0; i < 100 && _recorder.busy; i++) {
       await Future<void>.delayed(const Duration(milliseconds: 100));
     }
+    // Старт всё ещё ждёт — например, ответа на запрос доступа к микрофону. Выйти сейчас
+    // значило бы бросить запись на полпути: выход отменяется, его можно повторить.
+    if (_recorder.busy) {
+      logLine('Выход отменён: запись ещё запускается');
+      return false;
+    }
     if (_recorder.canStop) {
       final result = await _recorder.stop(open: false);
       if (result.error case final error?) logLine('Выход: запись не остановилась: $error');
@@ -388,7 +395,7 @@ class _HomePageState extends State<HomePage> {
       _showRecorder();
       unawaited(_recorder.start(revision: revision));
     } else if (_recorder.canStop) {
-      unawaited(_recorder.stop(revision: revision));
+      unawaited(_recorder.stop(revision: revision, open: _recorderOnScreen));
     }
   }
 
@@ -896,7 +903,10 @@ class _HomePageState extends State<HomePage> {
     (label: status.paused ? 'Продолжить запись' : 'Пауза', onTap: _recorder.busy ? null : _togglePause),
     (label: 'Пометить момент', onTap: status.paused ? null : _markRecording),
     null,
-    (label: 'Остановить запись', onTap: _recorder.canStop ? () => unawaited(_recorder.stop()) : null),
+    (
+      label: 'Остановить запись',
+      onTap: _recorder.canStop ? () => unawaited(_recorder.stop(open: _recorderOnScreen)) : null,
+    ),
   ];
 
   /// Контекстное меню чата: удалить. Открытый чат после удаления сменяется новым.
