@@ -82,6 +82,48 @@ void main() {
     expect((await store.list()).map((m) => m.title), ['Релиз 2.0 в пятницу', 'Обсудили бюджет.']);
   });
 
+  test('две записи в одну секунду сохраняются отдельно, пока первая встреча обрабатывается', () async {
+    final root = await Directory.systemTemp.createTemp('meetings_same_second');
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(() async {
+      await db.close();
+      await root.delete(recursive: true);
+    });
+    final store = MeetingStore(root, db);
+    final start = DateTime(2026, 10, 13, 10);
+    final first = await store.create(start);
+    await File('${first.path}/mic.wav').writeAsString('first');
+    await store.finish(first, title: 'Первая');
+    await store.setProcessing(first, true);
+
+    final second = await store.create(start.add(const Duration(milliseconds: 500)));
+    await File('${second.path}/mic.wav').writeAsString('second');
+    await store.finish(second, title: 'Вторая');
+
+    expect((await store.list()).map((m) => m.title), unorderedEquals(['Первая', 'Вторая']));
+    final pending = (await store.unfinished()).single;
+    expect(pending.title, 'Первая');
+    expect(await File('${pending.dir.path}/mic.wav').readAsString(), 'first');
+  });
+
+  test('без meeting.json время второй встречи восстанавливается из имени папки', () async {
+    final root = await Directory.systemTemp.createTemp('meetings_recover');
+    final db = AppDatabase(NativeDatabase.memory());
+    addTearDown(() async {
+      await db.close();
+      await root.delete(recursive: true);
+    });
+    final store = MeetingStore(root, db);
+    final start = DateTime(2026, 10, 13, 10);
+    await store.create(start);
+    final second = await store.create(start);
+    await File('${second.path}/mic.wav').writeAsString('x');
+    await File('${second.path}/meeting.json').delete();
+
+    await store.sync();
+    expect((await store.list()).single.startedAt, start);
+  });
+
   test('после обработки звук сжимается в audio.m4a, встреча остаётся', () async {
     final root = await Directory.systemTemp.createTemp('meetings_audio');
     final db = AppDatabase(NativeDatabase.memory());

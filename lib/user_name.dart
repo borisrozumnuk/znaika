@@ -1,7 +1,8 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+
+import 'settings_file.dart';
 
 /// Сколько символов может быть в имени пользователя.
 const maxUserNameLength = 40;
@@ -12,7 +13,7 @@ const maxUserNameLength = 40;
 class UserName extends ChangeNotifier {
   UserName(this.settingsFile) {
     try {
-      if (jsonDecode(settingsFile.readAsStringSync()) case {'userName': final String name}) _name = clean(name);
+      if (readSettings(settingsFile) case {'userName': final String name}) _name = clean(name);
     } catch (_) {
       // Нет файла или он испорчен — имя не задано.
     }
@@ -34,17 +35,7 @@ class UserName extends ChangeNotifier {
   void set(String name) {
     final value = clean(name);
     if (value == _name) return;
-    Map<String, Object?> settings = {};
-    if (settingsFile.existsSync()) {
-      try {
-        if (jsonDecode(settingsFile.readAsStringSync()) case Map<String, Object?> data) settings = data;
-      } on FormatException {
-        // Испорченный файл заменяем только своим ключом — как и остальные настройки.
-      }
-    }
-    value == null ? settings.remove('userName') : settings['userName'] = value;
-    settingsFile.parent.createSync(recursive: true);
-    settingsFile.writeAsStringSync(const JsonEncoder.withIndent('  ').convert(settings));
+    updateSetting(settingsFile, 'userName', value);
     _name = value;
     notifyListeners();
   }

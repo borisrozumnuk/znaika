@@ -260,10 +260,23 @@ class _GeneralTabState extends State<_GeneralTab> {
   /// Имя не сохранилось (ошибка записи settings.json).
   String? _nameError;
 
+  /// Флажок иконки в строке меню не сохранился.
+  String? _menuBarError;
+
   @override
   void initState() {
     super.initState();
     audioRetention.removals.addListener(_remeasure);
+  }
+
+  /// Иконка в строке меню появляется и исчезает сразу (docs/spec/menu-bar-recording.md).
+  void _saveMenuBar(bool value) {
+    try {
+      menuBarSetting.set(value);
+      setState(() => _menuBarError = null);
+    } on FileSystemException {
+      setState(() => _menuBarError = 'Не удалось сохранить настройку. Проверьте доступ к файлу settings.json');
+    }
   }
 
   @override
@@ -307,9 +320,19 @@ class _GeneralTabState extends State<_GeneralTab> {
                 ),
               ),
             ),
+            SettingsRow(
+              label: 'Показывать Znaika в строке меню',
+              hint: 'Значок справа вверху: по цвету точки видно, идёт ли запись, а в его меню — начать, '
+                  'пауза и остановить, не переключаясь из приложения созвона.',
+              control: ListenableBuilder(
+                listenable: menuBarSetting,
+                builder: (context, _) => MacosSwitch(value: menuBarSetting.enabled, onChanged: _saveMenuBar),
+              ),
+            ),
           ],
         ),
         if (_nameError case final error?) Callout(text: error, kind: CalloutKind.warning),
+        if (_menuBarError case final error?) Callout(text: error, kind: CalloutKind.warning),
         if (_retentionError case final error?) Callout(text: error, kind: CalloutKind.warning),
         // Сколько хранить звук встреч; сколько места занимают встречи и модели; папка данных — в Finder.
         SettingsGroup(

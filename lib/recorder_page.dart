@@ -6,206 +6,73 @@ import 'dart:typed_data';
 import 'package:flutter/cupertino.dart';
 import 'package:macos_ui/macos_ui.dart';
 import 'package:macos_window_utils/widgets/macos_toolbar_passthrough.dart';
-import 'package:meet_capture/meet_capture.dart';
 
 import 'app_globals.dart';
 import 'echo_filter.dart';
 import 'live_transcriber.dart';
-import 'log.dart';
 import 'marks_ui.dart';
 import 'meeting_model.dart';
 import 'meeting_view.dart';
 import 'meetings.dart';
+import 'recorder_controller.dart';
 import 'summarizer.dart';
 import 'summary_models.dart';
 import 'transcriber.dart';
 import 'ui.dart';
 import 'window_shell.dart';
 
-/// Запись новой встречи: запись → расшифровка на лету → выжимка → заголовок.
-/// Управление записью снаружи экрана записи: пункт строки меню.
-class RecorderController {
-  Future<bool?> Function()? _toggle;
+export 'recorder_controller.dart';
 
-  /// Начать запись или остановить идущую. true — запись началась, false — остановлена,
-  /// null — сейчас нельзя (запись запускается или встреча ещё обрабатывается).
-  Future<bool?> toggle() => _toggle?.call() ?? Future.value(null);
-
-  void Function()? _mark;
-  void Function()? _pause;
-
-  /// «Пауза» или «Продолжить» идущей записи; записи нет — ничего.
-  void togglePause() => _pause?.call();
-
-  /// «Пометить момент» (⌃⌥M): пометка на текущее время записи; записи нет — ничего.
-  void mark() => _mark?.call();
-
-  /// Идущая запись для боковой панели и списка встреч; null — записи нет.
-  final status = ValueNotifier<RecordingStatus?>(null);
-}
-
-/// Идущая запись: вписанное название (null — не вписали), сколько идёт, на паузе ли.
-typedef RecordingStatus = ({String? title, String elapsed, String since, bool paused});
-
-/// Записанная встреча, которую осталось обработать: дорасшифровать, написать заметки
-/// и заголовок. Обрабатывается в фоне — экран записи сразу готов к следующей встрече.
-class RecordedMeeting {
-  const RecordedMeeting({
-    required this.dir,
-    required this.transcribe,
-    required this.summarize,
-    required this.model,
-    this.readSavedSummary,
-  });
-
-  /// null при возобновлении, если прежний профиль недоступен
-  final MeetingModel? model;
-  final Future<String?> Function()? readSavedSummary;
-
-  final Directory dir;
-
-  /// Дорасшифровать (остаток на лету или, если она не поднялась, файлы целиком),
-  /// сохранить transcript.md и вернуть реплики «[мм:сс] Кто: текст».
-  final Future<List<String>> Function() transcribe;
-
-  /// Писать ли заметки и заголовок (самопроверка без ZNAIKA_FULL — нет).
-  final bool summarize;
-}
-
-/// Демо-состояние экрана записи для скриншотов README (test/readme_screenshots_test.dart):
-/// идёт запись столько-то, уже распознанные реплики и черновик звучащей фразы.
-/// В приложении не используется.
-@visibleForTesting
-({
-  Duration elapsed,
-  String micDevice,
-  List<Utterance> lines,
-  PartialUtterance? partial,
-  CaptureLevels levels,
-  List<MeetingMark> marks,
-})? debugRecorderDemo;
-
+/// Экран записи: «Новая встреча» с кнопкой «Начать запись» или идущая запись — название,
+/// часы, пауза, остановка, звук каналов, пометки и расшифровка на лету. Сама запись —
+/// в [RecorderController]: ею управляют и окно, и меню «Встреча», и строка меню macOS.
 class RecorderPage extends StatefulWidget {
-  const RecorderPage({
-    super.key,
-    required this.store,
-    required this.recording,
-    required this.onRecorded,
-    this.controller,
-    this.onEditTemplates,
-    this.firstMeeting = false,
-  });
+  const RecorderPage({super.key, required this.controller, this.onEditTemplates, this.firstMeeting = false});
 
-  /// Встреч ещё нет: пустой экран «Запишите первую встречу».
-  final bool firstMeeting;
+  final RecorderController controller;
 
   /// «Изменить шаблоны…» в списке шаблонов — настройки на выбранном шаблоне.
   final void Function(String templateId)? onEditTemplates;
 
-  final RecorderController? controller;
-
-  final MeetingStore store;
-
-  /// Идёт ли запись — для строки «Новая запись» в боковой панели.
-  final ValueNotifier<bool> recording;
-
-  /// Запись остановлена, встреча уже в списке: открыть её и обработать в фоне.
-  /// Future завершается, когда обработка закончена.
-  final Future<void> Function(RecordedMeeting meeting) onRecorded;
+  /// Встреч ещё нет: пустой экран «Запишите первую встречу».
+  final bool firstMeeting;
 
   @override
   State<RecorderPage> createState() => _RecorderPageState();
 }
 
 class _RecorderPageState extends State<RecorderPage> {
-  bool _recording = false;
-  bool _busy = false;
-  CaptureStarted? _started;
-  CaptureLevels _levels = const CaptureLevels();
-  StreamSubscription<CaptureLevels>? _levelsSub;
-  DateTime? _startedAt;
-  Timer? _clock;
-
-  /// Автоостановка: когда в последний раз звучала речь (реплика или черновик фразы)
-  /// и когда остановим запись, если речь так и не появится.
-  DateTime _lastSpeechAt = DateTime.now();
-
-  /// Подсказка «не слышно собеседников»: в канале собеседников был хоть какой-то звук
-  /// и микрофон уже слышал вашу речь (см. [othersSilentHint]).
-  bool _systemHeard = false;
-  bool _micSpoke = false;
-  DateTime? _autoStopAt;
-
-  /// Звук канала выключен: время идёт, вместо звука — тишина. Каждая запись начинается
-  /// с включённым звуком обоих каналов.
-  bool _micMuted = false;
-  bool _othersMuted = false;
-
-  /// Расшифровка на лету работает — без неё тишину не отличить, автоостановки нет.
-  bool _liveOk = false;
-
-  /// Пауза: звук не пишется; часы стоят. Сколько всего длились паузы и когда началась текущая.
-  bool _paused = false;
-  DateTime? _pausedAt;
-  Duration _pausedTotal = Duration.zero;
-  List<CapturedFile> _files = [];
-  String? _recordingDir;
-
-  /// Шаблон заметок этой записи — выбран до начала или во время записи; null — шаблон
-  /// по умолчанию. После записи сбрасывается: следующая начнётся снова с шаблона по умолчанию.
-  String? _templateId;
+  RecorderController get _recorder => widget.controller;
+  ScrollController? _scroll;
+  int _lineCount = 0;
   bool _transcribing = false;
   Transcript? _transcript;
-  LiveTranscriber? _live;
-  StreamSubscription<AudioChunk>? _audioSub;
-  StreamSubscription<Utterance>? _liveSub;
-  StreamSubscription<PartialUtterance>? _partialSub;
-
-  /// Черновики звучащих фраз по каналам.
-  final _partials = <String, PartialUtterance>{};
-
-  /// Реплики, распознанные во время записи, по порядку времени.
-  final _liveUtterances = <Utterance>[];
-
-  /// Имена, данные собеседникам во время записи: метка голоса на лету («Собеседник 3») →
-  /// имя. Показываются сразу во всех репликах этого голоса (и в новых), а после «Стоп»
-  /// переносятся в расшифровку (LiveTranscriber.finish).
-  final _speakerNames = <String, String>{};
-  ScrollController? _scroll;
-
-  /// Название встречи — можно вписать во время записи.
-  final _titleController = TextEditingController();
   String? _summaryStage;
   String? _summary;
   String? _error;
 
   bool get _processing => _transcribing || _summaryStage != null;
 
+  /// Пометка, у которой сейчас вписывают подпись; [_editingNew] — только что поставленная.
+  int? _editingMark;
+  bool _editingNew = false;
+  final _markCaption = TextEditingController();
+  final _markFocus = FocusNode();
+  late final StreamSubscription<int> _markAdded;
+
   @override
   void initState() {
     super.initState();
-    widget.controller?._toggle = _toggle;
-    widget.controller?._mark = _addMark;
-    widget.controller?._pause = () => unawaited(_togglePause());
-    _titleController.addListener(_publishStatus);
-    if (debugRecorderDemo case final demo?) {
-      _recording = true;
-      _startedAt = DateTime.now().subtract(demo.elapsed);
-      _started = CaptureStarted(micDevice: demo.micDevice);
-      _liveUtterances.addAll(demo.lines);
-      _marks.addAll(demo.marks);
-      if (demo.partial case final p?) _partials[p.channel] = p;
-      _levels = demo.levels;
-      _systemHeard = true;
-      // Строка «Идёт запись» в боковой панели.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        widget.recording.value = true;
-        _publishStatus();
-      });
-    }
+    _recorder.screen.addListener(_updateScreen);
+    _recorder.addListener(_updateScreen);
+    _markAdded = _recorder.markAdded.listen(_onMarkAdded);
     // Самопроверка без UI: ZNAIKA_SELFTEST=N — записать N секунд, вывести итог и выйти.
     final selftest = int.tryParse(Platform.environment['ZNAIKA_SELFTEST'] ?? '');
-    if (selftest != null) WidgetsBinding.instance.addPostFrameCallback((_) => _selftest(selftest));
+    if (selftest != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        exit(await _recorder.selftest(selftest, pauseInterval: Platform.environment['ZNAIKA_SELFTEST_PAUSE']));
+      });
+    }
     // ZNAIKA_TRANSCRIBE=<папка записи> — расшифровать готовую запись, вывести и выйти.
     // ZNAIKA_SUMMARIZE=<папка записи> — расшифровать, сделать выжимку, вывести и выйти.
     final summarizeDir = Platform.environment['ZNAIKA_SUMMARIZE'];
@@ -265,9 +132,9 @@ class _RecorderPageState extends State<RecorderPage> {
         );
         stdout.writeln('SELFTEST summary in ${watch.elapsedMilliseconds} ms');
         // Встреча из списка — как после «Пересоздать заметки»: пометка снята, поиск обновлён.
-        final meetings = await widget.store.list();
+        final meetings = await _recorder.store.list();
         final meeting = meetings.where((m) => m.dir.absolute.path == Directory(resummarizeDir).absolute.path).firstOrNull;
-        if (meeting != null) await widget.store.notesRegenerated(meeting);
+        if (meeting != null) await _recorder.store.notesRegenerated(meeting);
         stdout.writeln(summary);
         exit(0);
       });
@@ -327,7 +194,7 @@ class _RecorderPageState extends State<RecorderPage> {
   Future<void> _import(String wavPath) async {
     final model = MeetingModel.current(summaryModelChoice);
     final startedAt = DateTime.tryParse(Platform.environment['ZNAIKA_IMPORT_AT'] ?? '') ?? DateTime.now();
-    final dir = await widget.store.create(startedAt);
+    final dir = await _recorder.store.create(startedAt);
     await File(wavPath).copy('${dir.path}/system.wav');
     stdout.writeln('SELFTEST import ${dir.path}');
     var watch = Stopwatch()..start();
@@ -348,21 +215,10 @@ class _RecorderPageState extends State<RecorderPage> {
           onError: (error) => stdout.writeln('SELFTEST title error: $error'));
     }
     stdout.writeln('SELFTEST title «$title» in ${watch.elapsedMilliseconds} ms');
-    await widget.store.finish(dir, title: title, durationSeconds: t?.audioSeconds);
-    if (_error == null && t != null) await widget.store.archiveAudio(dir);
+    await _recorder.store.finish(dir, title: title, durationSeconds: t?.audioSeconds);
+    if (_error == null && t != null) await _recorder.store.archiveAudio(dir);
     if (_error != null) stdout.writeln('SELFTEST error: $_error');
     exit(_error == null ? 0 : 1);
-  }
-
-  Future<bool?> _toggle() async {
-    if (_busy || _processing) return null;
-    if (_recording) {
-      // Не ждём обработки: запись уже остановлена, заметки допишутся сами.
-      unawaited(_stopAndFinish());
-      return false;
-    }
-    await _start();
-    return _recording ? true : null;
   }
 
   void _printSelftestTranscript() {
@@ -376,188 +232,25 @@ class _RecorderPageState extends State<RecorderPage> {
     if (_error != null) stdout.writeln('SELFTEST error: $_error');
   }
 
-  Future<void> _selftest(int seconds) async {
-    await _start();
-    if (_error != null) {
-      stdout.writeln('SELFTEST start error: $_error');
-      exit(1);
-    }
-    stdout.writeln('SELFTEST mic=${_started?.micDevice} bluetooth=${_started?.micIsBluetooth}');
-    // ZNAIKA_SELFTEST_PAUSE=5-10 — пауза с 5-й по 10-ю секунду записи.
-    final pause = RegExp(r'^(\d+)-(\d+)$').firstMatch(Platform.environment['ZNAIKA_SELFTEST_PAUSE'] ?? '');
-    if (pause != null) {
-      Future<void>.delayed(Duration(seconds: int.parse(pause[1]!)), _togglePause);
-      Future<void>.delayed(Duration(seconds: int.parse(pause[2]!)), _togglePause);
-    }
-    final started = DateTime.now();
-    final live = _live?.utterances.listen((u) {
-      final at = DateTime.now().difference(started).inMilliseconds / 1000;
-      stdout.writeln('SELFTEST live +${at.toStringAsFixed(1)}s (конец фразы ${u.end.toStringAsFixed(1)}s) ${u.line}');
-    });
-    final partials = _live?.partials.listen((p) {
-      final at = DateTime.now().difference(started).inMilliseconds / 1000;
-      stdout.writeln('SELFTEST partial +${at.toStringAsFixed(1)}s ${p.channel}: ${p.text.isEmpty ? '(снят)' : p.text}');
-    });
-    await Future<void>.delayed(Duration(seconds: seconds));
-    // ZNAIKA_FULL=1 — как после кнопки: ещё выжимка и заголовок.
-    final full = Platform.environment['ZNAIKA_FULL'] == '1';
-    await _stopAndFinish(summarize: full);
-    if (full) {
-      stdout.writeln('SELFTEST meeting.json ${await File('$_recordingDir/meeting.json').readAsString()}');
-    }
-    await live?.cancel();
-    await partials?.cancel();
-    for (final f in _files) {
-      stdout.writeln('SELFTEST file ${f.channel} ${f.seconds.toStringAsFixed(1)}s peak=${f.peak.toStringAsFixed(3)} ${f.path}');
-    }
-    _printSelftestTranscript();
-    exit(_error == null ? 0 : 1);
-  }
-
   @override
   void dispose() {
-    _live?.cancel();
-    _audioSub?.cancel();
-    _liveSub?.cancel();
-    _partialSub?.cancel();
-    _levelsSub?.cancel();
-    _clock?.cancel();
-    _titleController.dispose();
+    _recorder.screen.removeListener(_updateScreen);
+    _recorder.removeListener(_updateScreen);
+    _markAdded.cancel();
     _markCaption.dispose();
     _markFocus.dispose();
     super.dispose();
   }
 
-  /// С какого времени идёт запись: «09:30».
-  String get _since {
-    final start = _startedAt ?? DateTime.now();
-    return '${start.hour.toString().padLeft(2, '0')}:${start.minute.toString().padLeft(2, '0')}';
-  }
-
-  /// Боковая панель и список встреч показывают идущую запись.
-  void _publishStatus() {
-    final title = _titleController.text.trim();
-    widget.controller?.status.value =
-        _recording ? (title: title.isEmpty ? null : title, elapsed: _elapsed, since: _since, paused: _paused) : null;
-  }
-
-  Future<void> _start() async {
+  void _updateScreen() {
+    // Запись кончилась — правка подписи пометки тоже.
+    final marks = _recorder.marks.length;
     setState(() {
-      _busy = true;
-      _error = null;
-      _files = [];
-      _transcript = null;
-      _summary = null;
-      _liveUtterances.clear();
-      _speakerNames.clear();
-      _partials.clear();
-      _marks.clear();
-      _editingMark = null;
+      if (_editingMark case final i? when !_recorder.recording || i >= marks) _editingMark = null;
     });
-    try {
-      // Папка и meeting.json с локальным временем начала.
-      final outDir = (await widget.store.create(DateTime.now())).path;
-      // Для самопроверки: ZNAIKA_CHANNELS=mic или system — писать только один канал.
-      final channels = Platform.environment['ZNAIKA_CHANNELS'];
-      // Расшифровка на лету: модель грузится в фоне, звук до готовности копится.
-      // Если она не поднимется, после остановки расшифруем готовые файлы.
-      final live = await LiveTranscriber.start(modelsDir);
-      _liveOk = false;
-      live.ready.then((_) => _liveOk = true, onError: (Object e) {
-        stderr.writeln('Расшифровка на лету недоступна: $e');
-      });
-      _live = live;
-      _liveSub = live.utterances.listen(_addLiveUtterance);
-      _partialSub = live.partials.listen((p) => setState(() {
-            if (p.text.isEmpty) {
-              _partials.remove(p.channel);
-            } else {
-              _partials[p.channel] = p;
-              _heardSpeech();
-            }
-          }));
-      _audioSub = MeetCapture.audio.listen((chunk) => live.feed(chunk.channel, chunk.samples));
-      final started = await MeetCapture.start(
-        outDir: outDir,
-        system: channels == null || channels == 'system',
-        mic: channels == null || channels == 'mic',
-        streamAudio: true,
-      );
-      _recordingDir = outDir;
-      // Шаблон, выбранный до начала записи.
-      if (_templateId case final id?) widget.store.setNoteTemplate(Directory(outDir), id);
-      _levelsSub = MeetCapture.levels.listen((levels) => setState(() {
-            _levels = levels;
-            // −120 дБ — идеальная тишина (нули): так выглядит и канал без разрешения.
-            if ((levels.system ?? -120) > -120) _systemHeard = true;
-          }));
-      _startedAt = DateTime.now();
-      _paused = false;
-      _pausedAt = null;
-      _pausedTotal = Duration.zero;
-      _lastSpeechAt = DateTime.now();
-      _autoStopAt = null;
-      _systemHeard = false;
-      _micSpoke = false;
-      _micMuted = false;
-      _othersMuted = false;
-      _clock = Timer.periodic(const Duration(seconds: 1), (_) {
-        setState(() {});
-        _publishStatus();
-        _checkSilence();
-      });
-      _titleController.clear();
-      setState(() {
-        _started = started;
-        _recording = true;
-      });
-      widget.recording.value = true;
-      _publishStatus();
-    } catch (e) {
-      await _audioSub?.cancel();
-      await _liveSub?.cancel();
-      _live?.cancel();
-      _live = null;
-      setState(() => _error = _describeError(e));
-    } finally {
-      setState(() => _busy = false);
-    }
-  }
-
-  /// Сколько тишины до предупреждения и сколько ещё ждать после него.
-  /// ZNAIKA_SILENCE_LIMIT=<секунды> — для самопроверки.
-  static final _silenceLimit = Duration(
-    seconds: int.tryParse(Platform.environment['ZNAIKA_SILENCE_LIMIT'] ?? '') ?? 10 * 60,
-  );
-  static const _autoStopGrace = Duration(minutes: 1);
-
-  void _heardSpeech() {
-    _lastSpeechAt = DateTime.now();
-    _autoStopAt = null;
-  }
-
-  /// Раз в секунду: долгая тишина — предупреждение с обратным отсчётом, затем остановка.
-  void _checkSilence() {
-    if (!_recording || _busy || !_liveOk || _paused) return;
-    final now = DateTime.now();
-    if (now.difference(_lastSpeechAt) < _silenceLimit) return;
-    final stopAt = _autoStopAt ??= now.add(_autoStopGrace);
-    if (now.isAfter(stopAt)) {
-      _autoStopAt = null;
-      logLine('Запись остановлена: тишина ${_silenceLimit.inSeconds} с');
-      _stopAndFinish();
-    }
-  }
-
-  void _addLiveUtterance(Utterance u) {
-    if (u.speaker == meLabel) _micSpoke = true;
-    _heardSpeech();
-    // Каналы распознаются независимо: вставляем реплику на её место по времени.
-    var i = _liveUtterances.length;
-    while (i > 0 && _liveUtterances[i - 1].start > u.start) {
-      i--;
-    }
-    setState(() => _liveUtterances.insert(i, u));
+    final previous = _lineCount;
+    _lineCount = _recorder.lines.length;
+    if (_lineCount <= previous) return;
     // Прокручиваем к новой реплике, если пользователь и так внизу.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final scroll = _scroll;
@@ -566,36 +259,6 @@ class _RecorderPageState extends State<RecorderPage> {
             duration: const Duration(milliseconds: 200), curve: Curves.easeOut);
       }
     });
-  }
-
-  Future<void> _stop() async {
-    setState(() => _busy = true);
-    await _levelsSub?.cancel();
-    _clock?.cancel();
-    try {
-      final stopped = await MeetCapture.stop();
-      await _audioSub?.cancel();
-      // Хвост записи, не успевший прийти через поток audio.
-      for (final chunk in stopped.tail) {
-        _live?.feed(chunk.channel, chunk.samples);
-      }
-      for (final file in stopped.files) {
-        for (final change in file.rateChanges) {
-          logLine('Запись ${file.channel}: частота устройства сменилась, $change');
-        }
-      }
-      setState(() => _files = stopped.files);
-    } catch (e) {
-      setState(() => _error = _describeError(e));
-    } finally {
-      setState(() {
-        _recording = false;
-        _busy = false;
-        _levels = const CaptureLevels();
-      });
-      widget.recording.value = false;
-      _publishStatus();
-    }
   }
 
   Future<void> _transcribe(String recordingDir) async {
@@ -637,242 +300,73 @@ class _RecorderPageState extends State<RecorderPage> {
     }
   }
 
-  /// Останавливает запись и отдаёт встречу на обработку: она сразу появляется в списке,
-  /// расшифровка, заметки и заголовок дописываются в фоне.
-  Future<void> _stopAndFinish({bool summarize = true}) async {
-    final model = MeetingModel.current(summaryModelChoice);
-    await summaryModelChoice.keepDownloadFor(model.local, () => _finishWithModel(model, summarize));
-  }
+  Utterance _named(Utterance u) => Utterance(u.start, u.end, _recorder.nameOf(u.speaker), u.text);
 
-  Future<void> _finishWithModel(MeetingModel model, bool summarize) async {
-    await _stop();
-    final dir = _recordingDir;
-    _templateId = null;
-    final live = _live;
-    _live = null;
-    final names = Map.of(_speakerNames);
-    await _liveSub?.cancel();
-    await _partialSub?.cancel();
-    if (_error != null || dir == null) {
-      live?.cancel();
-      return;
-    }
-    final duration = _files.fold(0.0, (m, f) => f.seconds > m ? f.seconds : m);
-    // Заголовок появится, когда будут заметки.
-    // Вписанное название — сразу; иначе его придумает модель вместе с заметками.
-    final typed = _titleController.text.trim();
-    _titleController.clear();
-    await widget.store.finish(
-      Directory(dir),
-      title: typed.isEmpty ? untitledMeeting : typed,
-      durationSeconds: duration > 0 ? duration : null,
-    );
-    // Закроют приложение посреди обработки — при следующем запуске она продолжится.
-    await widget.store.setProcessing(
-      Directory(dir),
-      true,
-      operation: summarize ? ProcessingOperation.summarize : ProcessingOperation.transcribe,
-      binding: summarize ? model.binding : null,
-    );
-
-    Future<List<String>> transcribe() async {
-      Transcript? transcript;
-      if (live != null) {
-        final watch = Stopwatch()..start();
-        try {
-          transcript = Transcript(await live.finish(names: names), duration, watch.elapsed);
-          await saveTranscript(dir, transcript);
-        } catch (e) {
-          logLine('Расшифровка на лету не удалась, расшифровываю файлы: $e');
-          transcript = null;
-        }
-      }
-      transcript ??= await transcribeRecording(recordingDir: dir, modelsDir: modelsDir);
-      // Самопроверка печатает расшифровку с экрана записи.
-      if (selftestMode && mounted) setState(() => _transcript = transcript);
-      return [for (final u in transcript.utterances) u.line];
-    }
-
-    // Экран записи готов к следующей встрече; предупреждение о беззвучном
-    // системном канале (по _files) остаётся до неё.
-    setState(() {
-      _liveUtterances.clear();
-      _speakerNames.clear();
-      _partials.clear();
-      _transcript = null;
-      _summary = null;
-    });
-    await widget.onRecorded(RecordedMeeting(
-      dir: Directory(dir),
-      transcribe: transcribe,
-      summarize: summarize,
-      model: model,
-    ));
-  }
-
-  /// Реплика с именем, если его дали голосу во время записи.
-  Utterance _named(Utterance u) => switch (_speakerNames[u.speaker]) {
-        final name? => Utterance(u.start, u.end, name, u.text),
-        _ => u,
-      };
-
-  /// Щелчок по собеседнику в расшифровке во время записи: имя сразу у всех его реплик.
-  /// [shown] — как он подписан сейчас (🦊 или уже данное имя).
   Future<void> _nameSpeaker(String shown) async {
-    final shownAll = {for (final u in _liveUtterances) if (u.speaker != meLabel) _named(u).speaker}.toList();
+    final lines = _recorder.lines;
+    final shownAll = {for (final u in lines) if (u.speaker != meLabel) _named(u).speaker}.toList();
     final name = await askSpeakerName(context, shown, others: shownAll);
-    if (name == null || name == shown || !mounted) return;
-    setState(() {
-      // Все голоса, подписанные сейчас так же (в том числе слитые раньше под одним именем).
-      for (final label in {for (final u in _liveUtterances) u.speaker}) {
-        if (label != meLabel && (_speakerNames[label] ?? label) == shown) {
-          // Имя другого собеседника или его метка — объединить с ним.
-          _speakerNames[label] = name;
-        }
-      }
-    });
+    if (name == null || name == shown || !mounted || lines != _recorder.lines) return;
+    _recorder.nameSpeaker(shown, name);
   }
 
   /// Черновики по времени начала. Черновик «Я», пока звучит черновик собеседников,
   /// почти наверняка эхо из динамиков — его не показываем.
   List<String> _pendingLines() {
-    final shown = _partials.values.where((p) => !(p.channel == 'mic' && _partials.containsKey('system'))).toList()
+    final partials = _recorder.partials;
+    final shown = partials.values.where((p) => !(p.channel == 'mic' && partials.containsKey('system'))).toList()
       ..sort((a, b) => a.start.compareTo(b.start));
     return [for (final p in shown) Utterance(p.start, p.start, p.speaker, p.text).line];
   }
 
-  /// PlatformException от плагина — показываем только понятный текст.
-  String _describeError(Object e) {
-    final text = '$e';
-    final match = RegExp(r'PlatformException\([^,]*, (.*?), null').firstMatch(text);
-    return match?.group(1) ?? text;
-  }
-
-  /// Пауза / продолжение записи. Устройства не останавливаются — пропускается звук.
-  /// Выключить или включить звук канала: свой микрофон ([mic]) или собеседников.
-  Future<void> _toggleMute({required bool mic}) async {
-    if (!_recording) return;
-    final muted = !(mic ? _micMuted : _othersMuted);
-    setState(() => mic ? _micMuted = muted : _othersMuted = muted);
-    if (debugRecorderDemo != null) return;
-    final ok = mic ? await MeetCapture.mute(mic: muted) : await MeetCapture.mute(system: muted);
-    logLine('${mic ? 'Микрофон' : 'Звук собеседников'} ${muted ? 'выключен' : 'включён'}: $ok');
-  }
-
-  Future<void> _togglePause() async {
-    if (!_recording || _busy) {
-      logLine('Пауза: сейчас нельзя (запись: $_recording, занято: $_busy)');
-      return;
-    }
-    if (_paused) {
-      logLine('Запись продолжена: ${await MeetCapture.resume()}');
-      setState(() {
-        _pausedTotal += DateTime.now().difference(_pausedAt!);
-        _pausedAt = null;
-        _paused = false;
-        _heardSpeech();
-      });
-      _publishStatus();
-    } else {
-      logLine('Запись на паузе: ${await MeetCapture.pause()}');
-      _live?.pause();
-      setState(() {
-        _paused = true;
-        _pausedAt = DateTime.now();
-        _autoStopAt = null;
-        _partials.clear();
-      });
-      _publishStatus();
-    }
-  }
-
-  /// Пометки этой записи — сразу в meeting.json, чтобы пережить и закрытие приложения.
-  final _marks = <MeetingMark>[];
-
-  /// Пометка, у которой сейчас вписывают подпись; [_editingNew] — только что поставленная.
-  int? _editingMark;
-  bool _editingNew = false;
-  final _markCaption = TextEditingController();
-  final _markFocus = FocusNode();
-
-  /// «Пометить момент»: пометка на текущее время записи, сразу — поле подписи.
-  void _addMark() {
-    if (!_recording || !mounted) return;
+  /// Пометку поставили — кнопкой, ⌃⌥M или из списка встреч: сразу даём вписать подпись.
+  void _onMarkAdded(int i) {
+    if (!mounted) return;
     _saveMarkCaption();
     setState(() {
-      _marks.add((at: _recordedFor, text: ''));
-      _editingMark = _marks.length - 1;
+      _editingMark = i;
       _editingNew = true;
       _markCaption.clear();
     });
-    _persistMarks();
     WidgetsBinding.instance.addPostFrameCallback((_) => _markFocus.requestFocus());
   }
 
-  /// Подпись вписана (↩ или щелчок мимо) — в пометку.
   void _saveMarkCaption() {
     final i = _editingMark;
-    if (i == null || i >= _marks.length) return;
-    setState(() {
-      _marks[i] = (at: _marks[i].at, text: _markCaption.text.trim());
-      _editingMark = null;
-    });
-    _persistMarks();
+    if (i == null) return;
+    setState(() => _editingMark = null);
+    _recorder.setMarkText(i, _markCaption.text);
   }
 
   /// Щелчок по пометке — правка её подписи.
   void _editMark(int i) {
     _saveMarkCaption();
-    if (i >= _marks.length) return;
+    final marks = _recorder.marks;
+    if (i >= marks.length) return;
     setState(() {
       _editingMark = i;
       _editingNew = false;
-      _markCaption.text = _marks[i].text;
+      _markCaption.text = marks[i].text;
     });
     WidgetsBinding.instance.addPostFrameCallback((_) => _markFocus.requestFocus());
   }
 
   /// Крестик или «Удалить пометку».
   void _deleteMark(int i) {
-    if (i >= _marks.length) return;
     setState(() {
-      _marks.removeAt(i);
       _editingMark = switch (_editingMark) {
         final e? when e == i => null,
         final e? when e > i => e - 1,
         final e => e,
       };
     });
-    _persistMarks();
+    _recorder.deleteMark(i);
   }
 
-  void _persistMarks() {
-    final dir = _recordingDir;
-    if (dir == null || debugRecorderDemo != null) return;
-    try {
-      widget.store.setMarks(Directory(dir), _marks);
-    } on FileSystemException catch (e) {
-      logLine('Пометки не сохранились: $e');
-    }
-  }
+  /// Пауза или продолжение — кнопкой окна; команда устаревшего состояния не выполняется.
+  void _togglePause(int revision) =>
+      _recorder.paused ? _recorder.resume(revision: revision) : _recorder.pause(revision: revision);
 
-  /// Сколько идёт запись без пауз.
-  Duration get _recordedFor {
-    final start = _startedAt;
-    if (start == null || !_recording) return Duration.zero;
-    final now = DateTime.now();
-    final paused = _pausedTotal + (_pausedAt == null ? Duration.zero : now.difference(_pausedAt!));
-    return now.difference(start) - paused;
-  }
-
-  /// Время записи без пауз.
-  String get _elapsed {
-    if (!_recording) return '00:00';
-    final s = _recordedFor.inSeconds;
-    final mm = (s ~/ 60 % 60).toString().padLeft(2, '0');
-    final ss = (s % 60).toString().padLeft(2, '0');
-    return s >= 3600 ? '${s ~/ 3600}:$mm:$ss' : '$mm:$ss';
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -883,21 +377,21 @@ class _RecorderPageState extends State<RecorderPage> {
   Widget _scaffold(BuildContext context, double width) {
     return MacosScaffold(
       // Во время записи название, часы и кнопки — в полосе окна, как заголовок у разделов.
-      toolBar: _recording
+      toolBar: _recorder.recording
           ? _recordingToolBar(context, width)
           : const ToolBar(decoration: BoxDecoration(border: Border())),
       children: [
         ContentArea(
           builder: (context, scrollController) {
             _scroll = scrollController;
-            if (!_recording) return _idle(context);
+            if (!_recorder.recording) return _idle(context);
             final marks = RecordingMarksPanel(
-              marks: _marks,
+              marks: _recorder.marks,
               editing: _editingMark,
               caption: _markCaption,
               focusNode: _markFocus,
               model: summaryModelChoice.external != null ? 'Модель' : summaryModelChoice.name,
-              onMark: _busy ? null : _addMark,
+              onMark: _recorder.busy ? null : _recorder.addMark,
               onCaptionDone: _saveMarkCaption,
               onEdit: _editMark,
               onDelete: _deleteMark,
@@ -963,7 +457,10 @@ class _RecorderPageState extends State<RecorderPage> {
   /// Записи нет: «Новая встреча» с «Начать запись» и шаблоном заметок, не запустилась —
   /// почему и «Начать запись» ещё раз, или встреч ещё нет — «Запишите первую встречу».
   Widget _idle(BuildContext context) {
-    if (_busy) return const Center(child: ActivityRow('Запускаю запись…'));
+    if (_recorder.finishing) return const Center(child: ActivityRow('Сохраняю запись…'));
+    if (_recorder.busy) return const Center(child: ActivityRow('Запускаю запись…'));
+    final error = _recorder.error ?? _error;
+    final revision = _recorder.revision;
     final external = summaryModelChoice.external != null;
     final downloading = !external && !summaryModelChoice.ready;
     return EmptyState(
@@ -974,15 +471,16 @@ class _RecorderPageState extends State<RecorderPage> {
               'Заметки по тексту напишет внешняя модель.'
           : 'Znaika запишет вас и собеседников, расшифрует разговор и напишет заметки. Всё — на этом Mac.',
       children: [
-        if (_error != null) ...[
-          Callout(kind: CalloutKind.error, text: _error!),
+        if (error != null) ...[
+          Callout(kind: CalloutKind.error, text: error),
           const SizedBox(height: Gap.small),
         ],
         MacosTooltip(
           message: 'Начать запись · ⌃⌥R',
           child: PushButton(
+            key: ValueKey(('start', revision)),
             controlSize: ControlSize.large,
-            onPressed: _processing ? null : _start,
+            onPressed: _recorder.canStart && !_processing ? () => _recorder.start(revision: revision) : null,
             child: const Row(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -1018,15 +516,9 @@ class _RecorderPageState extends State<RecorderPage> {
 
   /// Шаблон заметок этой записи; во время записи запоминается в папке встречи.
   Widget _templatePicker() => NoteTemplatePicker(
-        selectedId: _templateId,
+        selectedId: _recorder.templateId,
         onEditTemplates: widget.onEditTemplates,
-        onChanged: _busy
-            ? null
-            : (template) {
-                final dir = _recordingDir;
-                if (_recording && dir != null) widget.store.setNoteTemplate(Directory(dir), template.id);
-                setState(() => _templateId = template.id);
-              },
+        onChanged: _recorder.busy ? null : (template) => _recorder.selectTemplate(template.id),
       );
 
   /// Во время записи в полосе окна: название (можно вписать), часы, «Пауза» и «Остановить».
@@ -1050,7 +542,7 @@ class _RecorderPageState extends State<RecorderPage> {
                   Flexible(
               child: IntrinsicWidth(
                 child: MacosTextField(
-                  controller: _titleController,
+                  controller: _recorder.title,
                   placeholder: untitledMeeting,
                   style: titleStyle,
                   // Свой цвет подсказки: системный поле пересчитывает заново, и в тёмной теме
@@ -1079,41 +571,46 @@ class _RecorderPageState extends State<RecorderPage> {
   /// Часы, «Пауза» и «Остановить»; [compact] — кнопки только значками.
   Widget _recordingControls(BuildContext context, {required bool compact}) {
     final typography = MacosTheme.of(context).typography;
+    final paused = _recorder.paused;
+    // Ключ с ревизией: кнопка, нажатая до команды из меню или строки меню macOS, —
+    // уже другой виджет, и отпускание мыши не повторяет устаревшую команду.
+    final revision = _recorder.revision;
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         // На паузе часы серые и мягко мигают раз в секунду — как в «Диктофоне».
         AnimatedOpacity(
           duration: const Duration(milliseconds: 400),
-          opacity: _paused && DateTime.now().second.isOdd ? 0.35 : 1,
+          opacity: paused && DateTime.now().second.isOdd ? 0.35 : 1,
           child: Text(
-            _elapsed,
+            _recorder.elapsedText,
             style: typography.largeTitle.copyWith(
               fontWeight: FontWeight.w300,
               fontFeatures: const [FontFeature.tabularFigures()],
-              color: _paused ? tertiaryLabel(context) : null,
+              color: paused ? tertiaryLabel(context) : null,
             ),
           ),
         ),
         const SizedBox(width: Gap.small),
         MacosTooltip(
-          message: _paused ? 'Продолжить запись' : 'Пауза: звук не пишется, часы стоят',
+          message: paused ? 'Продолжить запись' : 'Пауза: звук не пишется, часы стоят',
           child: PushButton(
+            key: ValueKey(('pause', revision)),
             controlSize: ControlSize.regular,
             secondary: true,
-            onPressed: _busy ? null : _togglePause,
+            onPressed: _recorder.canPause || _recorder.canResume ? () => _togglePause(revision) : null,
             child: Semantics(
-              label: _paused ? 'Продолжить' : 'Пауза',
+              label: paused ? 'Продолжить' : 'Пауза',
               excludeSemantics: true,
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   MacosIcon(
-                    _paused ? CupertinoIcons.play_fill : CupertinoIcons.pause_fill,
+                    paused ? CupertinoIcons.play_fill : CupertinoIcons.pause_fill,
                     size: 11,
                     color: MacosTheme.of(context).typography.body.color,
                   ),
-                  if (!compact) ...[const SizedBox(width: 5), Text(_paused ? 'Продолжить' : 'Пауза')],
+                  if (!compact) ...[const SizedBox(width: 5), Text(paused ? 'Продолжить' : 'Пауза')],
                 ],
               ),
             ),
@@ -1123,7 +620,8 @@ class _RecorderPageState extends State<RecorderPage> {
         MacosTooltip(
           message: 'Остановить запись · ⌃⌥R',
           child: DestructiveButton(
-            onPressed: _busy ? null : _stopAndFinish,
+            key: ValueKey(('stop', revision)),
+            onPressed: _recorder.canStop ? () => _recorder.stop(revision: revision) : null,
             child: Semantics(
               label: 'Остановить',
               excludeSemantics: true,
@@ -1145,7 +643,8 @@ class _RecorderPageState extends State<RecorderPage> {
   /// Под полосой окна: с какого времени идёт запись, шаблон заметок и подсказка о названии.
   List<Widget> _recordingHeader(BuildContext context) {
     final typography = MacosTheme.of(context).typography;
-    final start = _startedAt ?? DateTime.now();
+    final start = _recorder.startedAt ?? DateTime.now();
+    final paused = _recorder.paused;
     final since = '${start.hour.toString().padLeft(2, '0')}:${start.minute.toString().padLeft(2, '0')}';
     final secondary = typography.body.copyWith(color: secondaryLabel(context));
     final model = summaryModelChoice.external != null ? 'Модель' : summaryModelChoice.name;
@@ -1156,13 +655,15 @@ class _RecorderPageState extends State<RecorderPage> {
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
           Text.rich(
+            // По ключу тесты узнают, что на экране — идущая запись или пауза.
+            key: ValueKey(paused ? RecorderStatus.paused : RecorderStatus.recording),
             TextSpan(
               style: secondary,
               children: [
                 TextSpan(text: '${formatMeetingTime(start).split(',').first}, с $since · '),
                 TextSpan(
-                  text: _paused ? 'на паузе' : 'идёт запись',
-                  style: _paused ? TextStyle(color: MacosColors.systemOrangeColor.resolveFrom(context)) : null,
+                  text: paused ? 'на паузе' : 'идёт запись',
+                  style: paused ? TextStyle(color: MacosColors.systemOrangeColor.resolveFrom(context)) : null,
                 ),
               ],
             ),
@@ -1179,12 +680,16 @@ class _RecorderPageState extends State<RecorderPage> {
   }
 
   List<Widget> _content(BuildContext context) {
-    final micDevice = _started?.micDevice;
+    final r = _recorder;
+    final micDevice = r.micDevice;
+    final live = r.recording && !r.paused;
+    final remaining = r.silenceRemaining;
+    final error = r.error ?? _error;
     final othersSilent = othersSilentHint(
-      recording: _recording && !_paused && !_othersMuted,
-      recordedFor: _recordedFor,
-      micSpoke: _micSpoke,
-      systemHeard: _systemHeard,
+      recording: live && !r.othersMuted,
+      recordedFor: r.recordedFor,
+      micSpoke: r.micSpoke,
+      systemHeard: r.systemHeard,
     );
     return [
       ..._recordingHeader(context),
@@ -1193,21 +698,21 @@ class _RecorderPageState extends State<RecorderPage> {
       // кнопка, которая выключает его звук.
       Row(
         children: [
-          MuteButton(mic: false, muted: _othersMuted, onPressed: _busy ? null : () => _toggleMute(mic: false)),
+          MuteButton(mic: false, muted: r.othersMuted, onPressed: r.busy ? null : () => r.toggleMute(mic: false)),
           const SizedBox(width: Gap.small),
           Expanded(
             child: LevelMeter(
-              label: _othersMuted ? '$othersLabel · звук выключен' : '$othersLabel · системный звук',
-              db: _recording && !_paused && !_othersMuted ? _levels.system : null,
+              label: r.othersMuted ? '$othersLabel · звук выключен' : '$othersLabel · системный звук',
+              db: live && !r.othersMuted ? r.levels.system : null,
             ),
           ),
           const SizedBox(width: Gap.group + Gap.small),
-          MuteButton(mic: true, muted: _micMuted, onPressed: _busy ? null : () => _toggleMute(mic: true)),
+          MuteButton(mic: true, muted: r.micMuted, onPressed: r.busy ? null : () => r.toggleMute(mic: true)),
           const SizedBox(width: Gap.small),
           Expanded(
             child: LevelMeter(
-              label: _micMuted ? 'Вы · микрофон выключен' : 'Вы · ${micDevice ?? 'микрофон'}',
-              db: _recording && !_paused && !_micMuted ? _levels.mic : null,
+              label: r.micMuted ? 'Вы · микрофон выключен' : 'Вы · ${micDevice ?? 'микрофон'}',
+              db: live && !r.micMuted ? r.levels.mic : null,
             ),
           ),
         ],
@@ -1226,19 +731,19 @@ class _RecorderPageState extends State<RecorderPage> {
           ),
         ),
       ],
-      if (_error != null) ...[
+      if (error != null) ...[
         const SizedBox(height: Gap.small),
-        Callout(kind: CalloutKind.error, text: _error!),
+        Callout(kind: CalloutKind.error, text: error),
       ],
-      if (_recording && _autoStopAt != null) ...[
+      if (r.recording && remaining != null) ...[
         const SizedBox(height: Gap.small),
         Callout(
           kind: CalloutKind.warning,
-          text: '${_minutes(_silenceLimit)} тишины — запись остановится через '
-              '${_autoStopAt!.difference(DateTime.now()).inSeconds.clamp(0, 999)} с.',
+          text: '${_minutes(RecorderController.silenceLimit)} тишины — запись остановится через '
+              '${remaining.inSeconds.clamp(0, 999)} с.',
           action: PushButton(
             controlSize: ControlSize.regular,
-            onPressed: () => setState(_heardSpeech),
+            onPressed: r.keepRecording,
             child: const Text('Продолжить запись'),
           ),
         ),
@@ -1253,7 +758,7 @@ class _RecorderPageState extends State<RecorderPage> {
         if (_summaryStage != null) ...[ActivityRow(_summaryStage!), const SizedBox(height: Gap.small)],
         if (_summary != null) SummaryMarkdown(_summary!),
       ],
-      if (_transcript != null && !_recording) ...[
+      if (_transcript != null && !r.recording) ...[
         const SizedBox(height: Gap.group),
         Disclosure(
           title: _transcript!.utterances.isEmpty ? 'Речь не найдена' : 'Расшифровка · ${_transcript!.utterances.length} реплик',
@@ -1267,21 +772,21 @@ class _RecorderPageState extends State<RecorderPage> {
   List<Widget> _liveTranscript(BuildContext context) {
     final typography = MacosTheme.of(context).typography;
     return [
-      if (_recording) ...[
+      if (_recorder.recording) ...[
         const SectionHeader('Расшифровка'),
         // Эхо собеседников в микрофоне скрывается на лету; если «оригинал» ещё
         // не распознан, реплика видна и исчезнет, когда он появится.
-        if (_liveUtterances.isEmpty && _partials.isEmpty)
+        if (_recorder.lines.isEmpty && _recorder.partials.isEmpty)
           Text('Реплики появятся здесь по ходу разговора.',
               style: typography.body.copyWith(color: secondaryLabel(context)))
         else
           Builder(builder: (context) {
-            final lines = [for (final u in dropEchoes(_liveUtterances)) _named(u).line];
+            final lines = [for (final u in dropEchoes(_recorder.lines)) _named(u).line];
             return TranscriptLines(
               lines,
               pending: _pendingLines(),
               onSpeakerTap: _nameSpeaker,
-              marked: markedLines(lines, _marks),
+              marked: markedLines(lines, _recorder.marks),
               markLabel: true,
             );
           }),

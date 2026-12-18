@@ -4,6 +4,7 @@ import 'audio_retention.dart';
 import 'auto_export.dart';
 import 'chats.dart';
 import 'meetings.dart';
+import 'menu_bar_setting.dart';
 import 'model_manager.dart';
 import 'note_templates.dart';
 import 'panel_layout.dart';
@@ -55,6 +56,11 @@ final audioRetention = AudioRetention(File('${appSupportDir.path}/settings.json'
 
 /// «Ваше имя» (Настройки → Основные).
 final userName = UserName(File('${appSupportDir.path}/settings.json'));
+final menuBarSetting = MenuBarSetting(File('${appSupportDir.path}/settings.json'));
+
+/// Спрашивается перед выходом из приложения (lib/main.dart); false — выход отменён.
+/// Ставит основной экран: во время записи он спрашивает, остановить ли её.
+Future<bool> Function()? beforeExit;
 
 /// Модели (GigaAM, Silero VAD, Gemma); скачиваются при первом запуске (ModelManager).
 String get modelsDir => '${appSupportDir.path}/models';

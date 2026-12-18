@@ -328,12 +328,12 @@ void main() {
     late Future<void> processing;
     await tester.runAsync(() async {
       await meetingStore.setProcessing(dir, true, binding: model.binding);
-      processing = recorder.onRecorded(RecordedMeeting(
+      processing = recorder.controller.onRecorded(RecordedMeeting(
         dir: dir,
         model: model,
         summarize: true,
         transcribe: () => transcript.future,
-      ));
+      ), open: true);
     });
     final cancel = find.widgetWithText(PushButton, 'Остановить');
     await waitUntil(tester, () => cancel.evaluate().isNotEmpty);

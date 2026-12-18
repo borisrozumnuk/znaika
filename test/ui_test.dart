@@ -768,6 +768,58 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  for (final (size, mode) in const [(Size(760, 520), ThemeMode.light), (Size(1280, 800), ThemeMode.dark)]) {
+    macTest('иконка в строке меню переключается до закрытия настроек, ${size.width}', (tester) async {
+      addTearDown(() => menuBarSetting.set(false));
+      await pump(
+        tester,
+        MacosWindow(child: SettingsPage(exportAll: () async => 0, tab: SettingsTab.general)),
+        mode: mode,
+        size: size,
+      );
+      final toggle = find.byType(MacosSwitch);
+      expect(find.text('Показывать Znaika в строке меню'), findsOneWidget);
+      expect(tester.widget<MacosSwitch>(toggle).value, isFalse);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(menuBarSetting.enabled, isTrue);
+      expect(tester.widget<MacosSwitch>(toggle).value, isTrue);
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(menuBarSetting.enabled, isFalse);
+      expect(tester.widget<MacosSwitch>(toggle).value, isFalse);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  macTest('ошибка сохранения иконки в строке меню оставляет переключатель выключенным до повторной попытки', (tester) async {
+    addTearDown(() => menuBarSetting.set(false));
+    await pump(
+      tester,
+      MacosWindow(child: SettingsPage(exportAll: () async => 0, tab: SettingsTab.general)),
+      mode: ThemeMode.light,
+      size: const Size(760, 520),
+    );
+    final toggle = find.byType(MacosSwitch);
+    final settings = File('${root.path}/settings.json');
+    final backup = settings.existsSync() ? settings.renameSync('${settings.path}.bak') : null;
+    final blocked = Directory(settings.path)..createSync();
+    try {
+      await tester.tap(toggle);
+      await tester.pumpAndSettle();
+      expect(menuBarSetting.enabled, isFalse);
+      expect(tester.widget<MacosSwitch>(toggle).value, isFalse);
+      expect(find.textContaining('Не удалось сохранить настройку'), findsOneWidget);
+    } finally {
+      blocked.deleteSync();
+      backup?.renameSync(settings.path);
+    }
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(menuBarSetting.enabled, isTrue);
+    expect(find.textContaining('Не удалось сохранить настройку'), findsNothing);
+  });
+
   macTest('настройки: срок хранения звука — сокращение, задевающее старые встречи, сначала спрашивает', (tester) async {
     addTearDown(() => audioRetention.set(AudioRetentionPeriod.forever));
     await pump(
@@ -1549,17 +1601,11 @@ void main() {
       marks: const [(at: Duration(seconds: 2), text: 'Бюджет')],
     );
     addTearDown(() => debugRecorderDemo = null);
-    final controller = RecorderController();
+    final controller = _recorder();
+    addTearDown(controller.dispose);
     await pump(
       tester,
-      MacosWindow(
-        child: RecorderPage(
-          store: meetingStore,
-          recording: ValueNotifier(false),
-          onRecorded: (_) async {},
-          controller: controller,
-        ),
-      ),
+      MacosWindow(child: RecorderPage(controller: controller)),
       mode: ThemeMode.light,
       size: const Size(1280, 800),
     );
@@ -1570,7 +1616,7 @@ void main() {
     expect(find.descendant(of: find.byType(TranscriptLines), matching: find.byType(MarkIcon)), findsOneWidget);
 
     // ⌃⌥M из строки меню — то же, что кнопка.
-    controller.mark();
+    controller.addMark();
     await tester.pump();
     await tester.pump();
     expect(find.text('03:00 · новая'), findsOneWidget);
@@ -1759,7 +1805,7 @@ void main() {
     await pump(
       tester,
       MacosWindow(
-        child: RecorderPage(store: meetingStore, recording: ValueNotifier(false), onRecorded: (_) async {}),
+        child: RecorderPage(controller: _recorder()),
       ),
       mode: ThemeMode.light,
       size: const Size(1280, 800),
@@ -1818,12 +1864,7 @@ void main() {
     await pump(
       tester,
       MacosWindow(
-        child: RecorderPage(
-          store: meetingStore,
-          recording: ValueNotifier(false),
-          onRecorded: (_) async {},
-          firstMeeting: true,
-        ),
+        child: RecorderPage(controller: _recorder(), firstMeeting: true),
       ),
       mode: ThemeMode.light,
       size: const Size(760, 520),
@@ -2169,3 +2210,6 @@ final _openMeetingCard =
 final _transcriptStrip = find.byWidgetPredicate((w) => w is MacosTooltip && w.message == 'Показать расшифровку');
 
 final _searchField = find.byWidgetPredicate((w) => w is MacosTextField && w.placeholder == 'Поиск по встречам');
+
+/// Контроллер записи для экрана записи без окна: встреча после остановки никуда не уходит.
+RecorderController _recorder() => RecorderController(store: meetingStore, onRecorded: (_, {required open}) async {});

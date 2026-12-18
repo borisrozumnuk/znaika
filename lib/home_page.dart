@@ -10,6 +10,7 @@ import 'audio_retention.dart';
 import 'chat_page.dart';
 import 'chats.dart' show SavedChat;
 import 'context_menu.dart';
+import 'live_transcriber.dart';
 import 'echo_filter.dart';
 import 'llm_provider.dart';
 import 'meeting_chat.dart';
@@ -17,6 +18,7 @@ import 'log.dart';
 import 'meeting_model.dart';
 import 'meeting_view.dart';
 import 'meetings.dart';
+import 'menu_bar.dart';
 import 'model_manager.dart';
 import 'model_manifest.dart';
 import 'my_tasks.dart';
@@ -33,7 +35,24 @@ import 'window_shell.dart';
 /// Окно приложения (docs/spec/redesign.md): боковая панель разделов, колонка со списком встреч
 /// и основная область — запись, выбранная встреча или «Спросить».
 class HomePage extends StatefulWidget {
-  const HomePage({super.key});
+  const HomePage({
+    super.key,
+    this.startLive = LiveTranscriber.start,
+    this.now = DateTime.now,
+    this.lookingAtWindow = _lookingAtWindow,
+  });
+
+  /// Расшифровка на лету и часы записи — подменяются в тестах.
+  final Future<LiveTranscriber> Function(String) startLive;
+  final DateTime Function() now;
+
+  /// Смотрят ли на окно: Znaika активна и окно на экране. Подменяется в тестах.
+  final bool Function() lookingAtWindow;
+
+  static bool _lookingAtWindow() => switch (WidgetsBinding.instance.lifecycleState) {
+    null || AppLifecycleState.resumed => true,
+    _ => false,
+  };
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -41,10 +60,33 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   MeetingStore get _store => meetingStore;
-  final _recording = ValueNotifier(false);
 
-  /// Начать/остановить запись из строки меню.
-  final _recorder = RecorderController();
+  /// Запись: ею управляют экран записи, меню «Встреча», список встреч и строка меню macOS.
+  late final _recorder = RecorderController(
+    store: _store,
+    onRecorded: _processRecording,
+    startLive: widget.startLive,
+    now: widget.now,
+    recordingOnScreen: () => _recorderOnScreen,
+  );
+
+  /// На экране — запись: не открыт ни раздел, ни встреча. Только тогда остановленная
+  /// запись открывается сама; с другой встречи, чата или раздела она не уводит.
+  bool get _recorderOnScreen => _settings == null && !_tasksOpen && !_chatShown && _selected == null;
+
+  /// Иконка Znaika в строке меню macOS — если включена в настройках.
+  RecordingMenuBar? _menuBar;
+  bool _firstEnable = !menuBarSetting.enabled;
+
+  void _updateMenuBar() {
+    if (menuBarSetting.enabled) {
+      _menuBar ??= RecordingMenuBar(_recorder, requestPermission: _firstEnable);
+      _firstEnable = false;
+    } else {
+      _menuBar?.dispose();
+      _menuBar = null;
+    }
+  }
   List<Meeting> _meetings = [];
 
   /// Список встреч прочитан хотя бы раз.
@@ -270,7 +312,13 @@ class _HomePageState extends State<HomePage> {
     );
     _syncAndReload();
     // Пункт меню «Начать/Остановить запись» меняет название вместе с записью.
-    _recording.addListener(_onRecordingChanged);
+    // Запись уже идёт, когда окно только открылось (демо для скриншотов), — на экране она.
+    if (_recorder.recording) _recorderOpen = true;
+    _wasRecording = _recorder.recording;
+    _recorder.addListener(_onRecordingChanged);
+    beforeExit = _beforeExit;
+    menuBarSetting.addListener(_updateMenuBar);
+    _updateMenuBar();
     modelManager.addListener(_onModelsChanged);
     summaryModelChoice.addListener(_onModelsChanged);
     _myTasks.addListener(_onTasksChanged);
@@ -307,21 +355,83 @@ class _HomePageState extends State<HomePage> {
 
   void _onUserNameChanged() => unawaited(_myTasks.reload(_meetings));
 
-  /// Запись началась — на экране она (как бы её ни начали: кнопкой, меню или клавишей).
-  void _onRecordingChanged() => setState(() {
-    if (_recording.value && !_recorderOpen) {
-      _recorderOpen = true;
-      _selected = null;
-      _chat = false;
-      _settings = null;
-      _tasksOpen = false;
+  /// Пункты меню и строки списка меняются вместе с записью. Экран не переключается:
+  /// запись из строки меню macOS не уводит от открытой встречи или чата
+  /// (docs/spec/menu-bar-recording.md); на экран записи ведут «Записать», ⌃⌥R и меню «Встреча».
+  void _onRecordingChanged() {
+    final started = _recorder.recording && !_wasRecording;
+    _wasRecording = _recorder.recording;
+    setState(() {
+      // Запись началась, когда на окно не смотрели (Znaika не активна, окно спрятано или
+      // свёрнуто), — значит, из строки меню во время звонка. Окно откроют уже ради неё:
+      // во «Встречах» вместо последней встречи — запись. Раздел не меняется: чат или
+      // настройки остаются, запись встретит при переходе во «Встречи». Если на окно
+      // смотрят, экран не трогаем — человек мог читать встречу.
+      if (started && !widget.lookingAtWindow()) {
+        _recorderOpen = true;
+        _selected = null;
+      }
+    });
+    // Запись идёт, начинается или сохраняется — закрытие окна её не прерывает: окно
+    // только прячется (MainFlutterWindow.close).
+    final recording = _recorder.recording || _recorder.busy;
+    if (recording != _recordingSent) {
+      _recordingSent = recording;
+      unawaited(_system('recording', recording));
     }
-  });
+  }
 
-  /// «Начать/Остановить запись» из меню «Встреча».
-  Future<void> _toggleRecording() async {
-    if (!_recording.value) _showRecorder();
-    await _recorder.toggle();
+  bool _recordingSent = false;
+  bool _wasRecording = false;
+
+  Future<T?> _system<T>(String method, [Object? arguments]) async {
+    try {
+      return await const MethodChannel('znaika/system').invokeMethod<T>(method, arguments);
+    } on MissingPluginException {
+      return null; // тесты: нативной части нет
+    }
+  }
+
+  /// Выход во время записи (⌘Q, Dock, «Завершить Znaika» в строке меню): спросить
+  /// и сохранить встречу. Обработку прервёт выход — она продолжится при следующем запуске.
+  Future<bool> _beforeExit() async {
+    if (!_recorder.recording && !_recorder.busy) return true;
+    if (await _system<bool>('confirmQuit') == false) return false;
+    // Запись ещё запускается или уже сохраняется — дождаться.
+    for (var i = 0; i < 100 && _recorder.busy; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    // Старт всё ещё ждёт — например, ответа на запрос доступа к микрофону. Выйти сейчас
+    // значило бы бросить запись на полпути: выход отменяется, его можно повторить.
+    if (_recorder.busy) {
+      logLine('Выход отменён: запись ещё запускается');
+      return false;
+    }
+    if (_recorder.canStop) {
+      final result = await _recorder.stop(open: false);
+      if (result.error case final error?) logLine('Выход: запись не остановилась: $error');
+    }
+    return true;
+  }
+
+  /// «Начать/Остановить запись» (⌃⌥R) из меню «Встреча»: начатая запись — на экране.
+  /// [revision] — состояние, при котором строилось меню: устаревшая команда не выполняется.
+  void _toggleRecording(int revision) {
+    if (revision != _recorder.revision) return;
+    if (_recorder.canStart) {
+      _showRecorder();
+      unawaited(_recorder.start(revision: revision));
+    } else if (_recorder.canStop) {
+      unawaited(_recorder.stop(revision: revision, open: _recorderOnScreen));
+    }
+  }
+
+  /// Пауза или продолжение идущей записи — из списка встреч.
+  void _togglePause() => unawaited(_recorder.paused ? _recorder.resume() : _recorder.pause());
+
+  /// «Пометить момент» во время записи: правка подписи — на экране записи.
+  void _markRecording() {
+    if (_recorder.addMark() != null) _showRecorder();
   }
 
   /// «Записать» в боковой панели: экран «Новая встреча» с кнопкой «Начать запись» — запись
@@ -334,7 +444,10 @@ class _HomePageState extends State<HomePage> {
     for (final stop in _notesStops.values) {
       stop.stop(interrupted: true);
     }
-    _recording.removeListener(_onRecordingChanged);
+    _recorder.removeListener(_onRecordingChanged);
+    menuBarSetting.removeListener(_updateMenuBar);
+    if (beforeExit == _beforeExit) beforeExit = null;
+    _menuBar?.dispose();
     modelManager.removeListener(_onModelsChanged);
     summaryModelChoice.removeListener(_onModelsChanged);
     _myTasks.removeListener(_onTasksChanged);
@@ -345,7 +458,7 @@ class _HomePageState extends State<HomePage> {
     _newChatRequests.dispose();
     _myTasks.dispose();
     _playRequests.dispose();
-    _recording.dispose();
+    _recorder.dispose();
     _searchController.dispose();
     _searchFocus.dispose();
     _searchDebounce?.cancel();
@@ -814,10 +927,13 @@ class _HomePageState extends State<HomePage> {
 
   /// Контекстное меню идущей записи.
   List<ContextMenuEntry?> _recordingMenu(RecordingStatus status) => [
-    (label: status.paused ? 'Продолжить запись' : 'Пауза', onTap: _recorder.togglePause),
-    (label: 'Пометить момент', onTap: status.paused ? null : _recorder.mark),
+    (label: status.paused ? 'Продолжить запись' : 'Пауза', onTap: _recorder.busy ? null : _togglePause),
+    (label: 'Пометить момент', onTap: status.paused ? null : _markRecording),
     null,
-    (label: 'Остановить запись', onTap: () => unawaited(_recorder.toggle())),
+    (
+      label: 'Остановить запись',
+      onTap: _recorder.canStop ? () => unawaited(_recorder.stop(open: _recorderOnScreen)) : null,
+    ),
   ];
 
   /// Контекстное меню чата: удалить. Открытый чат после удаления сменяется новым.
@@ -833,6 +949,7 @@ class _HomePageState extends State<HomePage> {
 
   /// Строка меню macOS: меню приложения, «Встреча» с горячими клавишами, «Окно».
   List<PlatformMenuItem> _menus() {
+    final revision = _recorder.revision;
     final selected = _selected;
     VoidCallback? forSelected(void Function(Meeting m) action) =>
         selected == null ? null : () => action(selected);
@@ -892,13 +1009,13 @@ class _HomePageState extends State<HomePage> {
             members: [
               // ⌃⌥R — то же сочетание, что позже заработает из любого приложения.
               PlatformMenuItem(
-                label: _recording.value ? 'Остановить запись' : 'Начать запись',
+                label: _recorder.recording ? 'Остановить запись' : 'Начать запись',
                 shortcut: const SingleActivator(
                   LogicalKeyboardKey.keyR,
                   control: true,
                   alt: true,
                 ),
-                onSelected: _toggleRecording,
+                onSelected: _recorder.canStart || _recorder.canStop ? () => _toggleRecording(revision) : null,
               ),
               // Идёт запись — пометка на её текущее время; иначе — на время плеера встречи.
               PlatformMenuItem(
@@ -908,8 +1025,8 @@ class _HomePageState extends State<HomePage> {
                   control: true,
                   alt: true,
                 ),
-                onSelected: _recording.value
-                    ? _recorder.mark
+                onSelected: _recorder.recording
+                    ? _markRecording
                     : selected == null || _recorderOpen
                     ? null
                     : _markRequests.fire,
@@ -1124,7 +1241,10 @@ class _HomePageState extends State<HomePage> {
     setState(() {
       _meetings = meetings;
       _loaded = true;
-      if (open != null) _recorderOpen = false;
+      if (open != null) {
+        _recorderOpen = false;
+        _chat = false;
+      }
       final target = open ?? _selected?.dir.path;
       // Выбранная встреча могла обновиться (например, получила заголовок). Её удалили или
       // ничего не выбрано — открыта последняя, если не открыта запись или чат.
@@ -1161,7 +1281,7 @@ class _HomePageState extends State<HomePage> {
           // У «Моих задач» список — в основной области.
           _ when _tasksOpen => null,
           // Встреч ещё нет — колонка не нужна: пустой экран «Запишите первую встречу».
-          _ when _meetings.isEmpty && !_recording.value && _hits == null && _loaded => null,
+          _ when _meetings.isEmpty && !_recorder.recording && _hits == null && _loaded => null,
           _ => _meetingList(context),
         },
         // Экран записи не пересоздаётся: запись идёт, пока смотришь прошлые встречи.
@@ -1169,10 +1289,7 @@ class _HomePageState extends State<HomePage> {
           _settings != null ? 3 : (_tasksOpen ? 4 : (_chatShown ? 1 : (_selected != null ? 2 : 0))),
           [
             RecorderPage(
-              store: _store,
-              recording: _recording,
               controller: _recorder,
-              onRecorded: _processRecording,
               onEditTemplates: _editTemplates,
               firstMeeting: _meetings.isEmpty,
             ),
@@ -1243,10 +1360,10 @@ class _HomePageState extends State<HomePage> {
     return SectionSidebar(
       rail: rail,
       record: ValueListenableBuilder(
-        valueListenable: _recorder.status,
+        valueListenable: _recorder.ongoing,
         builder: (context, status, _) => SidebarRecordButton(
           rail: rail,
-          recording: _recording.value,
+          recording: status != null,
           paused: status?.paused ?? false,
           elapsed: status?.elapsed,
           onPressed: _record,
@@ -1299,7 +1416,7 @@ class _HomePageState extends State<HomePage> {
       _settings = null;
       _tasksOpen = false;
       // Из чата — к последней встрече; идущая запись остаётся на экране.
-      if (_selected == null && !_recording.value) {
+      if (_selected == null && !_recorder.recording) {
         _recorderOpen = false;
         _selected = _meetings.firstOrNull;
       }
@@ -1432,7 +1549,7 @@ class _HomePageState extends State<HomePage> {
               ] else ...[
                 // Идущая запись — первой строкой; щелчок открывает экран записи.
                 ValueListenableBuilder(
-                  valueListenable: _recorder.status,
+                  valueListenable: _recorder.ongoing,
                   builder: (context, status, _) => switch (status) {
                     final s? => _SidebarRow(
                         title: s.title ?? untitledMeeting,

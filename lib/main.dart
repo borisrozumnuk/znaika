@@ -150,6 +150,11 @@ class _RootState extends State<_Root> {
 
   Future<AppExitResponse> _exitWithoutClosingDb() async {
     try {
+      if (await beforeExit?.call() == false) return AppExitResponse.cancel;
+    } catch (e) {
+      logLine('Выход: не удалось остановить запись: $e');
+    }
+    try {
       // Запрос встаёт в очередь базы за всеми начатыми — когда он выполнен, выполнены и они.
       await meetingStore.db.customSelect('SELECT 1').get().timeout(const Duration(seconds: 3));
       logLine('Выход: база дописана');

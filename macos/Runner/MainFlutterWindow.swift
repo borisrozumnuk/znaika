@@ -5,6 +5,35 @@ import UniformTypeIdentifiers
 
 class MainFlutterWindow: NSWindow {
   private let player = MeetingAudioPlayer()
+  private let recordingMenuBar = RecordingMenuBar()
+  /// Идёт запись (сообщает Flutter): тогда закрытое окно только прячется.
+  private var recording = false
+
+  /// Закрытое окно прячется, а не закрывается, если Znaika нужна без окна: виден значок
+  /// в строке меню или идёт запись. Закрытие окна завершило бы приложение, а вместе с ним
+  /// и запись. При значке Znaika уходит и из Dock — остаётся только значок; без значка
+  /// остаётся в Dock, щелчок по нему возвращает окно. Перехват — в close(), а не в
+  /// делегате окна: делегата ставит macos_window_utils, а закрытие через Универсальный
+  /// доступ идёт в close() мимо performClose.
+  override func close() {
+    guard keepsRunning else { return super.close() }
+    orderOut(nil)
+    if recordingMenuBar.isShown { NSApp.setActivationPolicy(.accessory) }
+  }
+
+  /// Znaika нужна и без окна: виден значок в строке меню или идёт запись.
+  var keepsRunning: Bool { recordingMenuBar.isShown || recording }
+
+  /// Главное окно, если оно есть.
+  static var main: MainFlutterWindow? { NSApp.windows.lazy.compactMap { $0 as? MainFlutterWindow }.first }
+
+  /// Показать спрятанное окно и вернуть Znaika в Dock.
+  static func showMain() {
+    guard let window = main else { return }
+    NSApp.setActivationPolicy(.regular)
+    window.makeKeyAndOrderFront(nil)
+    NSApp.activate(ignoringOtherApps: true)
+  }
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -23,6 +52,7 @@ class MainFlutterWindow: NSWindow {
     RegisterGeneratedPlugins(registry: flutterViewController)
     registerFilesChannel(messenger: flutterViewController.engine.binaryMessenger)
     player.register(messenger: flutterViewController.engine.binaryMessenger)
+    recordingMenuBar.register(messenger: flutterViewController.engine.binaryMessenger)
     // `znaika/system`:
     // - `physicalMemory` — объём памяти Mac в байтах (по нему выбирается рекомендованная
     //   модель для заметок);
@@ -31,6 +61,8 @@ class MainFlutterWindow: NSWindow {
     //   окно такой высоты помещается в рабочую область экрана; иначе размер не меняется.
     // - `microphoneAccess` — разрешён ли микрофон: "granted", "denied" (запрещён или
     //   ограничен) или "notDetermined" (ещё не спрашивали). Сам доступ не запрашивает.
+    // - `recording(bool)` — идёт ли запись: тогда закрытие окна её не прерывает;
+    // - `confirmQuit` — спросить, остановить ли запись и завершить Znaika; true — да.
     // - `contextMenu(items, x, y)` — системное контекстное меню в точке окна (x, y — точки
     //   Flutter от левого верхнего угла). items — [{label, enabled}] или {separator: true};
     //   возвращает номер выбранного пункта или nil, если меню закрыли.
@@ -48,6 +80,11 @@ class MainFlutterWindow: NSWindow {
           case .notDetermined: result("notDetermined")
           default: result("denied")
           }
+        case "recording":
+          self?.recording = call.arguments as? Bool ?? false
+          result(nil)
+        case "confirmQuit":
+          result(MainFlutterWindow.confirmQuit())
         case "contextMenu":
           guard let self, let args = call.arguments as? [String: Any] else {
             result(nil)
@@ -83,6 +120,17 @@ class MainFlutterWindow: NSWindow {
     credits.append(NSAttributedString(string: "linkedin.com/in/rozumnyuk", attributes: link))
     NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
     NSApp.activate(ignoringOtherApps: true)
+  }
+
+  /// Выход во время записи: окно может быть спрятано, поэтому вопрос — отдельным окном.
+  private static func confirmQuit() -> Bool {
+    NSApp.activate(ignoringOtherApps: true)
+    let alert = NSAlert()
+    alert.messageText = "Идёт запись встречи"
+    alert.informativeText = "Остановить запись и завершить Znaika? Записанное сохранится, а заметки допишутся при следующем запуске."
+    alert.addButton(withTitle: "Остановить и завершить")
+    alert.addButton(withTitle: "Отмена")
+    return alert.runModal() == .alertFirstButtonReturn
   }
 
   private static let frameName = "ZnaikaMainWindow"

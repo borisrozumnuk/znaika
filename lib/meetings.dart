@@ -186,8 +186,12 @@ class MeetingStore {
   /// В базу встреча попадает в [finish] — прерванный старт без звука там не нужен.
   Future<Directory> create(DateTime startedAt) async {
     final stamp = startedAt.toIso8601String().replaceAll(':', '-').split('.').first;
-    final dir = Directory('${recordingsDir.path}/$stamp');
-    await dir.create(recursive: true);
+    final path = '${recordingsDir.path}/$stamp';
+    var dir = Directory(path);
+    for (var n = 2; dir.existsSync(); n++) {
+      dir = Directory('$path-$n');
+    }
+    dir.createSync(recursive: true);
     _writeMetaSync(dir, {'startedAt': startedAt.toIso8601String()});
     return dir;
   }
@@ -539,7 +543,7 @@ class MeetingStore {
 
   /// Имя папки «2026-10-13T01-10-47» → локальное время.
   DateTime? _parseStamp(Directory dir) {
-    final match = RegExp(r'^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})$').firstMatch(_folderOf(dir));
+    final match = RegExp(r'^(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})(?:-\d+)?$').firstMatch(_folderOf(dir));
     if (match == null) return null;
     return DateTime.tryParse('${match[1]}T${match[2]}:${match[3]}:${match[4]}');
   }
