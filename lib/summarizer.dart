@@ -46,12 +46,33 @@ const _system = '''Ты помощник, который делает замет
 
 /// Правила заметок; с именем пользователя («Ваше имя» в настройках) модель понимает,
 /// что обращения по этому имени — к «Я».
-String notesSystem(String? userName) {
+///
+/// [marks] — пометки «Я» строками «[мм:сс] подпись»: моменты, которые он сам счёл важными.
+String notesSystem(String? userName, {List<String> marks = const []}) {
   final name = userName?.trim() ?? '';
-  if (name.isEmpty) return _system;
-  return '''$_system
-- Пользователя («Я») зовут $name. Обращения в разговоре по этому имени и его коротким
-  формам — обращения к «Я»: его задачи и реплики подписывай «Я», а не именем.''';
+  return [
+    _system,
+    if (name.isNotEmpty)
+      '''- Пользователя («Я») зовут $name. Обращения в разговоре по этому имени и его коротким
+  формам — обращения к «Я»: его задачи и реплики подписывай «Я», а не именем.''',
+    if (marks.isNotEmpty)
+      '''- «Я» отметил важные моменты встречи (время и, если есть, подпись):
+${marks.map((m) => '  $m').join('\n')}
+  Обязательно отрази в заметках, что обсуждали в каждый из этих моментов, с таймкодом этого
+  момента. Подпись подсказывает, что в нём важно; сама подпись — не реплика участника.''',
+  ].join('\n');
+}
+
+/// Пометки встречи для [notesSystem]: «[04:12] Уточнить…», без подписи — только время.
+List<String> marksForNotes(List<({Duration at, String text})> marks) => [
+      for (final m in marks)
+        m.text.isEmpty ? '[${_stamp(m.at)}]' : '[${_stamp(m.at)}] ${m.text}',
+    ];
+
+String _stamp(Duration d) {
+  final s = d.inSeconds;
+  String two(int v) => v.toString().padLeft(2, '0');
+  return s >= 3600 ? '${s ~/ 3600}:${two(s % 3600 ~/ 60)}:${two(s % 60)}' : '${two(s ~/ 60)}:${two(s % 60)}';
 }
 
 // Выжимка делается в два прохода, как у Foresight: маленькая модель в одном
@@ -77,13 +98,16 @@ const _actionRules = '''Найди в материалах встречи зад
 работы или его просят что-то сделать к сроку. Учитывай задачи ВСЕХ участников:
 и «Я», и собеседников, и тех, кого только упомянули.
 
+Срок отдельно не пиши. Если срок прозвучал, оставь его в тексте задачи так,
+как сказали: «подготовить отчёт к четвергу».
+
 Добровольцы: если на вопрос «кто сделает…?» участник отвечает «могу я»,
 «возьму на себя», «сделаю» — это его задача, даже с оговоркой («но мне нужны
-данные…»). Оговорку запиши как условие задачи.
+данные…»). Оговорку оставь в тексте задачи.
 
 Упомянутые люди: если о человеке говорят «X сделает…», «попрошу X…», «если X
 поднимет / подготовит / пришлёт … до …», — это отдельная задача X, даже если
-X на встрече нет. Запиши её на X со сроком или условием.
+X на встрече нет. Запиши её на X.
 
 Имена: если «Я» обращается к собеседнику по имени («Анна, начнёшь…?»), то
 следующая реплика собеседников — от этого человека. Его задачи подписывай
@@ -96,7 +120,7 @@ X на встрече нет. Запиши её на X со сроком или 
 зависит от чужих неподтверждённых сроков или данных.''';
 
 const _actionsTemplate = '''## Задачи
-- [ ] Кто — что — срок или условие, если названы [мм:сс]
+- [ ] Кто — что [мм:сс]
 
 ## Открытые вопросы
 - Вопрос [мм:сс]
@@ -145,7 +169,7 @@ String _notesSource(List<String> parts) => 'Заметки по частям в�
 
 String _chunkPrompt(int index, int total, String text) =>
     '''Это часть $index из $total расшифровки встречи. Выпиши подробные заметки
-по этой части: темы, факты, цифры, решения, задачи (кто, что, срок), открытые
+по этой части: темы, факты, цифры, решения, задачи (кто и что сделает), открытые
 вопросы. Сохраняй таймкоды [мм:сс]. Только то, что есть в этой части.
 
 <расшифровка>
@@ -153,7 +177,7 @@ $text
 </расшифровка>''';
 
 String _mergePrompt(String notes) => '''Это заметки по нескольким идущим подряд частям встречи.
-Объедини их в одни заметки: темы, факты, цифры, решения, задачи (кто, что, срок),
+Объедини их в одни заметки: темы, факты, цифры, решения, задачи (кто и что сделает),
 открытые вопросы. Ничего не теряй из задач и решений, повторы убери. Сохраняй таймкоды.
 
 $notes''';
@@ -320,10 +344,11 @@ Future<String> writeMeetingNotes(
   NotesStop? stop,
   NoteTemplate template = workMeetingTemplate,
   String? userName,
+  List<String> marks = const [],
 }) async {
   if (stop?.stopped ?? false) throw const NotesStopped();
   if (!template.usable) throw const LlmException('В шаблоне заметок нет ни одного раздела.');
-  final system = notesSystem(userName);
+  final system = notesSystem(userName, marks: marks);
   if (provider is LocalLlmProvider) {
     return provider.summarize(lines,
         outFile: outFile, onProgress: onProgress, onText: onText, stop: stop, template: template, system: system);
@@ -333,7 +358,7 @@ Future<String> writeMeetingNotes(
   onProgress?.call('Пишу заметки…');
   String raw;
   try {
-    raw = await ask(_fullPrompt(_transcriptSource(lines.join('\n')), template));
+    raw = await _externalNotes(_transcriptSource(lines.join('\n')), ask, onProgress, template);
   } on ContextLengthExceeded {
     if (lines.length < 2) rethrow;
     raw = await _externalNotesByParts(lines, ask, onProgress, template);
@@ -355,6 +380,26 @@ List<String> _splitExternal(List<String> lines) {
   return splitByTokens(lines, _characters, half.clamp(1, _externalChunkChars));
 }
 
+/// Все разделы одним ответом; не поместились в предел длины ответа — как у локальной
+/// модели, в два прохода: разделы шаблона, затем задачи и открытые вопросы.
+Future<String> _externalNotes(
+  String source,
+  Future<String> Function(String) ask,
+  void Function(String)? onProgress,
+  NoteTemplate template,
+) async {
+  try {
+    return await ask(_fullPrompt(source, template));
+  } on ResponseTruncated {
+    if (!template.findTasks || template.usedSections.isEmpty) rethrow;
+    onProgress?.call('Пишу выжимку…');
+    final summary = await ask(_summaryPrompt(source, template));
+    onProgress?.call('Ищу задачи и открытые вопросы…');
+    final actions = await ask(_actionsPrompt(source));
+    return '$summary\n\n$actions';
+  }
+}
+
 Future<String> _externalNotesByParts(
   List<String> lines,
   Future<String> Function(String) ask,
@@ -368,7 +413,7 @@ Future<String> _externalNotesByParts(
   while (true) {
     onProgress?.call('Пишу заметки…');
     try {
-      return await ask(_fullPrompt(_notesSource(parts), template));
+      return await _externalNotes(_notesSource(parts), ask, onProgress, template);
     } on ContextLengthExceeded {
       if (parts.length == 1) rethrow;
       final groups = groupForMerge(parts, _characters, limit);

@@ -9,17 +9,20 @@ import 'ui.dart';
 /// разделы, флажок задач, «Использовать по умолчанию», «Сбросить изменения» или «Удалить».
 /// Правки сохраняются сразу (docs/adr/0017).
 class NoteTemplatesPanel extends StatefulWidget {
-  const NoteTemplatesPanel({super.key, this.createNew = false});
+  const NoteTemplatesPanel({super.key, this.initialTemplateId});
 
-  /// Открыть сразу с новым шаблоном («Добавить шаблон…» в списке шаблонов встречи).
-  final bool createNew;
+  /// Открыть с этим шаблоном («Изменить шаблоны…» в списке шаблонов встречи) — шаблоном встречи.
+  final String? initialTemplateId;
 
   @override
   State<NoteTemplatesPanel> createState() => _NoteTemplatesPanelState();
 }
 
 class _NoteTemplatesPanelState extends State<NoteTemplatesPanel> {
-  String _selectedId = noteTemplates.defaultTemplate.id;
+  late String _selectedId = switch (widget.initialTemplateId) {
+    final id? when noteTemplates.byId(id) != null => id,
+    _ => noteTemplates.defaultTemplate.id,
+  };
 
   /// Поля разделов выбранного шаблона — пересоздаются при выборе другого шаблона и сбросе.
   final _fields = <_SectionFields>[];
@@ -38,17 +41,6 @@ class _NoteTemplatesPanelState extends State<NoteTemplatesPanel> {
     // разбирается, и подписчики (список шаблонов встречи) обновиться не могут.
     Future.microtask(noteTemplates.discardDraft);
     super.dispose();
-  }
-
-  @override
-  void initState() {
-    super.initState();
-    // После первого кадра: создание шаблона оповещает подписчиков, во время сборки нельзя.
-    if (widget.createNew) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _newTemplate();
-      });
-    }
   }
 
   /// Новый пустой шаблон — выбран, курсор в названии; сохранится при первой правке.
@@ -143,13 +135,13 @@ class _NoteTemplatesPanelState extends State<NoteTemplatesPanel> {
   Future<bool?> _confirm({required String title, required String message, required String action}) =>
       showMacosAlertDialog<bool>(
         context: context,
-        builder: (context) => MacosAlertDialog(
+        builder: (context) => DestructiveDialog(
+          child: MacosAlertDialog(
           appIcon: const MacosIcon(CupertinoIcons.doc_text, size: 48),
           title: Text(title, textAlign: TextAlign.center),
           message: Text(message, textAlign: TextAlign.center),
           primaryButton: PushButton(
             controlSize: ControlSize.large,
-            color: MacosColors.systemRedColor.resolveFrom(context),
             onPressed: () => Navigator.of(context).pop(true),
             child: Text(action),
           ),
@@ -159,6 +151,7 @@ class _NoteTemplatesPanelState extends State<NoteTemplatesPanel> {
             onPressed: () => Navigator.of(context).pop(false),
             child: const Text('Отменить'),
           ),
+        ),
         ),
       );
 
@@ -194,13 +187,10 @@ class _NoteTemplatesPanelState extends State<NoteTemplatesPanel> {
   }
 
   Widget _list(BuildContext context, NoteTemplate selected) {
-    final typography = MacosTheme.of(context).typography;
     final defaultId = noteTemplates.defaultTemplate.id;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text('Шаблоны заметок', style: typography.title3),
-        const SizedBox(height: Gap.small),
         for (final t in noteTemplates.all)
           _TemplateRow(
             template: t,
@@ -254,22 +244,112 @@ class _NoteTemplatesPanelState extends State<NoteTemplatesPanel> {
 
   Widget _editor(BuildContext context, NoteTemplate template) {
     final typography = MacosTheme.of(context).typography;
-    final secondary = typography.body.copyWith(color: secondaryLabel(context));
+    final secondary = typography.callout.copyWith(color: secondaryLabel(context));
+    final divider = MacosTheme.of(context).dividerColor;
     final isDefault = noteTemplates.defaultTemplate.id == template.id;
     final count = template.sectionCount;
     final titles = <String>{if (template.findTasks) ...taskSectionTitles.map((t) => t.toLowerCase())};
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        // Название: у встроенного — текстом с пояснением справа, у своего — полем.
         if (template.builtin)
-          Text(template.name, style: typography.title3)
+          Row(
+            children: [
+              Expanded(child: Text(template.name, style: typography.title3.copyWith(fontWeight: FontWeight.w600))),
+              Text('Встроенный — название не меняется', style: secondary),
+            ],
+          )
         else
           MacosTextField(
             controller: _name,
             focusNode: _nameFocus,
             placeholder: 'Название шаблона',
+            placeholderStyle: placeholderStyle(context),
             onChanged: (name) => _save(name: name.trim().isEmpty ? template.name : name.trim()),
           ),
+        const SizedBox(height: Gap.small),
+        Row(
+          children: [
+            const Expanded(child: SectionHeader('Разделы')),
+            Padding(
+              padding: const EdgeInsets.only(bottom: Gap.related),
+              child: Text('$count из $maxNoteSections возможных', style: secondary),
+            ),
+          ],
+        ),
+        // Разделы — строками одной группы: название, под ним подсказка для модели.
+        GroupBox(
+          padding: const EdgeInsets.symmetric(horizontal: Gap.related, vertical: Gap.tiny),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final (i, fields) in _fields.indexed) ...[
+                if (i > 0) Container(height: 1, color: divider),
+                _SectionEditor(
+                  key: ObjectKey(fields),
+                  fields: fields,
+                  duplicate: () {
+                    final title = cleanSectionTitle(fields.title.text).toLowerCase();
+                    return title.isNotEmpty && !titles.add(title);
+                  }(),
+                  onChanged: _save,
+                  onUp: i > 0 ? () => _move(fields, -1) : null,
+                  onDown: i < _fields.length - 1 ? () => _move(fields, 1) : null,
+                  onRemove: () => _removeSection(fields),
+                ),
+              ],
+              if (_fields.isNotEmpty) Container(height: 1, color: divider),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: Gap.related),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: PushButton(
+                    controlSize: ControlSize.regular,
+                    secondary: true,
+                    onPressed: count < maxNoteSections ? _addSection : null,
+                    child: const Text('Добавить раздел'),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: Gap.small),
+        // «Задачи» и «Открытые вопросы» — переключателем, как настройка, а не раздел.
+        GroupBox(
+          padding: const EdgeInsets.symmetric(horizontal: Gap.small, vertical: Gap.related + 2),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Искать задачи и открытые вопросы', style: typography.body),
+                    const SizedBox(height: 2),
+                    Text(
+                      'Добавляет разделы «Задачи» и «Открытые вопросы» в конце заметок: кто что обещал '
+                      'сделать и что осталось нерешённым. Из задач собираются «Мои задачи».',
+                      style: secondary,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: Gap.small),
+              MacosSwitch(
+                value: template.findTasks,
+                // Включить задачи нельзя, если с ними разделов станет больше лимита.
+                onChanged: template.findTasks || count + taskSectionTitles.length <= maxNoteSections
+                    ? (value) => _save(findTasks: value)
+                    : null,
+              ),
+            ],
+          ),
+        ),
+        if (!template.usable) ...[
+          const SizedBox(height: Gap.small),
+          const Callout(text: 'Добавьте хотя бы один раздел', kind: CalloutKind.warning),
+        ],
         const SizedBox(height: Gap.small),
         Wrap(
           spacing: Gap.related,
@@ -277,7 +357,23 @@ class _NoteTemplatesPanelState extends State<NoteTemplatesPanel> {
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             if (isDefault)
-              Text('Используется по умолчанию', style: secondary)
+              PushButton(
+                controlSize: ControlSize.regular,
+                secondary: true,
+                onPressed: null,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    MacosIcon(
+                      CupertinoIcons.checkmark_alt,
+                      size: 13,
+                      color: MacosColors.systemGreenColor.resolveFrom(context),
+                    ),
+                    const SizedBox(width: 5),
+                    const Text('Шаблон по умолчанию'),
+                  ],
+                ),
+              )
             else
               PushButton(
                 controlSize: ControlSize.regular,
@@ -290,7 +386,7 @@ class _NoteTemplatesPanelState extends State<NoteTemplatesPanel> {
                 controlSize: ControlSize.regular,
                 secondary: true,
                 onPressed: () => _reset(template),
-                child: const Text('Сбросить изменения'),
+                child: const Text('Вернуть стандартное'),
               ),
             if (!template.builtin)
               PushButton(
@@ -301,69 +397,12 @@ class _NoteTemplatesPanelState extends State<NoteTemplatesPanel> {
               ),
           ],
         ),
-        const SizedBox(height: Gap.group),
-        const SectionHeader('Разделы'),
-        for (final (i, fields) in _fields.indexed) ...[
-          if (i > 0) const SizedBox(height: Gap.small),
-          _SectionEditor(
-            key: ObjectKey(fields),
-            fields: fields,
-            duplicate: () {
-              final title = cleanSectionTitle(fields.title.text).toLowerCase();
-              return title.isNotEmpty && !titles.add(title);
-            }(),
-            onChanged: _save,
-            onUp: i > 0 ? () => _move(fields, -1) : null,
-            onDown: i < _fields.length - 1 ? () => _move(fields, 1) : null,
-            onRemove: () => _removeSection(fields),
-          ),
-        ],
-        if (_fields.isNotEmpty) const SizedBox(height: Gap.small),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: PushButton(
-            controlSize: ControlSize.regular,
-            secondary: true,
-            onPressed: count < maxNoteSections ? _addSection : null,
-            child: const Text('Добавить раздел'),
-          ),
-        ),
-        const SizedBox(height: Gap.tiny),
+        const SizedBox(height: Gap.tiny + 2),
         Text(
-          'Не больше $maxNoteSections разделов, считая задачи и открытые вопросы.',
+          'Новые разделы — со следующей встречи. Готовые заметки не меняются. '
+          'Разделов не больше $maxNoteSections, считая задачи и открытые вопросы.',
           style: secondary,
         ),
-        const SizedBox(height: Gap.group),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            MacosCheckbox(
-              value: template.findTasks,
-              // Включить задачи нельзя, если с ними разделов станет больше лимита.
-              onChanged: template.findTasks || count + taskSectionTitles.length <= maxNoteSections
-                  ? (value) => _save(findTasks: value)
-                  : null,
-            ),
-            const SizedBox(width: Gap.related),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Искать задачи и открытые вопросы', style: typography.body),
-                  Text(
-                    'Разделы «Задачи» и «Открытые вопросы» в конце заметок: кто, что и к какому '
-                    'сроку обещал сделать, и что осталось нерешённым.',
-                    style: secondary,
-                  ),
-                ],
-              ),
-            ),
-          ],
-        ),
-        if (!template.usable) ...[
-          const SizedBox(height: Gap.small),
-          const Callout(text: 'Добавьте хотя бы один раздел', kind: CalloutKind.warning),
-        ],
       ],
     );
   }
@@ -449,16 +488,25 @@ class _SectionEditor extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final typography = MacosTheme.of(context).typography;
-    return Row(
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: Gap.tiny),
+      child: Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              // Поля без рамки, как текст строки; рамка — только у поля в фокусе.
               MacosTextField(
                 controller: fields.title,
-                placeholder: 'Название раздела',
+                placeholder: 'Название раздела, например «Риски»',
+                // Цвета — обычным Color: системный поле пересчитывает заново, и в тёмной теме
+                // текст выходит светлотемным — почти чёрным на тёмном фоне.
+                placeholderStyle: placeholderStyle(context).copyWith(fontWeight: FontWeight.w400),
+                style: typography.body.copyWith(fontWeight: FontWeight.w600),
+                decoration: const BoxDecoration(),
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
                 onChanged: (_) => onChanged(),
               ),
               if (duplicate) ...[
@@ -468,10 +516,14 @@ class _SectionEditor extends StatelessWidget {
                   style: typography.caption1.copyWith(color: MacosColors.systemOrangeColor.resolveFrom(context)),
                 ),
               ],
-              const SizedBox(height: Gap.line),
               MacosTextField(
                 controller: fields.hint,
-                placeholder: 'Подсказка для модели: что писать в этом разделе',
+                placeholder: 'Что модели писать в этом разделе, например: «Риски и блокеры списком, '
+                    'у каждого — кто за него отвечает»',
+                placeholderStyle: placeholderStyle(context),
+                style: typography.callout.copyWith(color: Color(secondaryLabel(context).toARGB32())),
+                decoration: const BoxDecoration(),
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
                 maxLines: 3,
                 minLines: 1,
                 onChanged: (_) => onChanged(),
@@ -482,8 +534,9 @@ class _SectionEditor extends StatelessWidget {
         const SizedBox(width: Gap.related),
         _IconButton(icon: CupertinoIcons.arrow_up, tooltip: 'Выше', onPressed: onUp),
         _IconButton(icon: CupertinoIcons.arrow_down, tooltip: 'Ниже', onPressed: onDown),
-        _IconButton(icon: CupertinoIcons.minus_circle, tooltip: 'Удалить раздел', onPressed: onRemove),
+        _IconButton(icon: CupertinoIcons.xmark, tooltip: 'Удалить раздел', onPressed: onRemove),
       ],
+      ),
     );
   }
 }
@@ -500,7 +553,7 @@ class _IconButton extends StatelessWidget {
     return MacosTooltip(
       message: tooltip,
       child: MacosIconButton(
-        icon: MacosIcon(icon, size: 16),
+        icon: MacosIcon(icon, size: 13, color: secondaryLabel(context)),
         semanticLabel: tooltip,
         padding: const EdgeInsets.all(4),
         boxConstraints: const BoxConstraints(minWidth: 26, minHeight: 26),

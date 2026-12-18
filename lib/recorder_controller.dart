@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:meet_capture/meet_capture.dart';
 
 import 'app_globals.dart';
@@ -39,11 +40,21 @@ class RecordedMeeting {
 }
 
 /// Демо-состояние экрана записи для скриншотов README (test/readme_screenshots_test.dart):
-/// идёт запись столько-то, уже распознанные реплики и черновик звучащей фразы.
+/// идёт запись столько-то, уже распознанные реплики, черновик звучащей фразы и пометки.
 /// В приложении не используется.
 @visibleForTesting
-({Duration elapsed, String micDevice, List<Utterance> lines, PartialUtterance? partial, CaptureLevels levels})?
-debugRecorderDemo;
+({
+  Duration elapsed,
+  String micDevice,
+  List<Utterance> lines,
+  PartialUtterance? partial,
+  CaptureLevels levels,
+  List<MeetingMark> marks,
+})? debugRecorderDemo;
+
+/// Идущая запись для боковой панели и списка встреч: вписанное название (null — не вписали),
+/// сколько идёт («12:34»), с какого времени («14:05»), на паузе ли.
+typedef RecordingStatus = ({String? title, String elapsed, String since, bool paused});
 
 enum RecorderStatus { idle, recording, paused }
 
@@ -69,9 +80,13 @@ class RecorderController extends ChangeNotifier {
         ..systemHeard = true
         ..lines.addAll(demo.lines);
       if (demo.partial case final p?) session.partials[p.channel] = p;
+      _marks.addAll(demo.marks);
+      _startedAt = now().subtract(demo.elapsed);
       _elapsed.value = demo.elapsed;
       _status = RecorderStatus.recording;
     }
+    title.addListener(_publish);
+    _publish();
   }
 
   final MeetingStore store;
@@ -101,7 +116,122 @@ class RecorderController extends ChangeNotifier {
 
   void _changed() {
     _revision++;
+    _publish();
     if (!_disposed) notifyListeners();
+  }
+
+  /// Название встречи — можно вписать во время записи; пустое — «Без названия», и тогда
+  /// название после остановки напишет модель.
+  final title = TextEditingController();
+
+  final _ongoing = ValueNotifier<RecordingStatus?>(null);
+
+  /// Идущая запись для боковой панели и списка встреч; null — записи нет.
+  ValueListenable<RecordingStatus?> get ongoing => _ongoing;
+
+  void _publish() {
+    if (_disposed) return;
+    final typed = title.text.trim();
+    _ongoing.value = recording
+        ? (title: typed.isEmpty ? null : typed, elapsed: _clockText(recordedFor), since: _hhmm(_startedAt), paused: paused)
+        : null;
+  }
+
+  static String _hhmm(DateTime t) => '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+
+  /// «04:05» или «1:02:03».
+  static String _clockText(Duration d) {
+    final s = d.inSeconds;
+    final mm = (s ~/ 60 % 60).toString().padLeft(2, '0');
+    final ss = (s % 60).toString().padLeft(2, '0');
+    return s >= 3600 ? '${s ~/ 3600}:$mm:$ss' : '$mm:$ss';
+  }
+
+  /// Когда началась идущая запись; null — записи нет.
+  DateTime? get startedAt => recording ? _startedAt : null;
+
+  /// Сколько записано без пауз — точно, а не по секундам часов: на это время ставятся пометки.
+  Duration get recordedFor {
+    if (!recording) return Duration.zero;
+    // Демо для скриншотов — часы стоят: картинка не зависит от того, как долго шёл тест.
+    if (debugRecorderDemo != null) return _elapsed.value;
+    final time = now();
+    final pausedNow = paused ? time.difference(_pausedAt) : Duration.zero;
+    return time.difference(_startedAt) - _pausedTotal - pausedNow;
+  }
+
+  /// «12:34» на часах записи.
+  String get elapsedText => _clockText(recordedFor);
+
+  // MARK: пометки
+
+  final _marks = <MeetingMark>[];
+
+  /// Пометки идущей записи по порядку постановки; сохраняются в папке встречи сразу.
+  List<MeetingMark> get marks => List.unmodifiable(_marks);
+
+  final _markAdded = StreamController<int>.broadcast();
+
+  /// Номер только что поставленной пометки: экран записи сразу даёт вписать подпись.
+  Stream<int> get markAdded => _markAdded.stream;
+
+  /// «Пометить момент» (⌃⌥M): пометка на текущее время записи. Записи нет — null.
+  int? addMark() {
+    if (!recording || _disposed) return null;
+    _marks.add((at: recordedFor, text: ''));
+    _saveMarks();
+    final i = _marks.length - 1;
+    _markAdded.add(i);
+    _updateScreen();
+    return i;
+  }
+
+  void setMarkText(int i, String text) {
+    if (i < 0 || i >= _marks.length) return;
+    _marks[i] = (at: _marks[i].at, text: text.trim());
+    _saveMarks();
+    _updateScreen();
+  }
+
+  void deleteMark(int i) {
+    if (i < 0 || i >= _marks.length) return;
+    _marks.removeAt(i);
+    _saveMarks();
+    _updateScreen();
+  }
+
+  void _saveMarks() {
+    final session = _current;
+    if (session == null || debugRecorderDemo != null) return;
+    try {
+      store.setMarks(session.dir, _marks);
+    } on FileSystemException catch (e) {
+      logLine('Пометки не сохранились: $e');
+    }
+  }
+
+  // MARK: выключение звука
+
+  bool _micMuted = false;
+  bool _othersMuted = false;
+
+  /// Звук канала выключен: время идёт, вместо звука пишется тишина. Каждая запись
+  /// начинается с включённым звуком обоих каналов.
+  bool get micMuted => _micMuted;
+  bool get othersMuted => _othersMuted;
+
+  Future<void> toggleMute({required bool mic}) async {
+    if (!recording || _disposed) return;
+    final muted = !(mic ? _micMuted : _othersMuted);
+    mic ? _micMuted = muted : _othersMuted = muted;
+    _updateScreen();
+    if (debugRecorderDemo != null) return;
+    try {
+      final ok = mic ? await MeetCapture.mute(mic: muted) : await MeetCapture.mute(system: muted);
+      logLine('${mic ? 'Микрофон' : 'Звук собеседников'} ${muted ? 'выключен' : 'включён'}: $ok');
+    } catch (e) {
+      logLine('Не удалось ${muted ? 'выключить' : 'включить'} ${mic ? 'микрофон' : 'звук собеседников'}: $e');
+    }
   }
 
   Future<RecorderResult> _run(bool enabled, int? revision, Future<void> Function() action) async {
@@ -166,6 +296,10 @@ class RecorderController extends ChangeNotifier {
     final selected = templateId ?? _templateId;
     final dir = await store.create(now());
     final session = _current = _Recording(dir);
+    _marks.clear();
+    _micMuted = false;
+    _othersMuted = false;
+    title.clear();
     try {
       await session.listen(
         startLive,
@@ -229,6 +363,7 @@ class RecorderController extends ChangeNotifier {
 
   void _tick() {
     _updateScreen();
+    _publish();
     if (paused) return;
     final time = now();
     _elapsed.value = time.difference(_startedAt) - _pausedTotal;
@@ -272,6 +407,10 @@ class RecorderController extends ChangeNotifier {
     _status = RecorderStatus.idle;
     _templateId = null;
     _autoStopAt = null;
+    _marks.clear();
+    _micMuted = false;
+    _othersMuted = false;
+    title.clear();
     _changed();
     if (!_disposed) _elapsed.value = Duration.zero;
     return session;
@@ -281,6 +420,7 @@ class RecorderController extends ChangeNotifier {
       _run(canStop, revision, () async {
         final session = _current!;
         final model = MeetingModel.current(summaryModelChoice);
+        final typed = title.text.trim();
         // передача заканчивается раньше обработки, защита модели нужна до самого конца
         final handedOff = Completer<void>();
         session.processing = summaryModelChoice
@@ -288,7 +428,7 @@ class RecorderController extends ChangeNotifier {
               final stopped = await MeetCapture.stop();
               _detach();
               try {
-                await session.finish(store, stopped, model, summarize);
+                await session.finish(store, stopped, model, summarize, title: typed.isEmpty ? untitledMeeting : typed);
                 final processing = onRecorded(
                   RecordedMeeting(dir: session.dir, transcribe: session.transcribe, model: model, summarize: summarize),
                   open: open,
@@ -388,6 +528,9 @@ class RecorderController extends ChangeNotifier {
     _clock?.cancel();
     _current?.cancel();
     _warnings.close();
+    _markAdded.close();
+    title.dispose();
+    _ongoing.dispose();
     _screen.dispose();
     _elapsed.dispose();
     super.dispose();
@@ -485,7 +628,13 @@ class _Recording {
   double duration = 0;
   Transcript? transcript;
 
-  Future<void> finish(MeetingStore store, CaptureStopped stopped, MeetingModel model, bool summarize) async {
+  Future<void> finish(
+    MeetingStore store,
+    CaptureStopped stopped,
+    MeetingModel model,
+    bool summarize, {
+    required String title,
+  }) async {
     await _audio?.cancel();
     await _levels?.cancel();
     await _unsubscribe();
@@ -499,7 +648,7 @@ class _Recording {
         logLine('Запись ${file.channel}: частота устройства сменилась, $change');
       }
     }
-    await store.finish(dir, title: 'Новая встреча', durationSeconds: duration > 0 ? duration : null);
+    await store.finish(dir, title: title, durationSeconds: duration > 0 ? duration : null);
     await store.setProcessing(
       dir,
       true,

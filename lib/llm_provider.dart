@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
 import 'external_profile.dart';
 import 'summarizer.dart' show NotesStop, NotesStopped;
@@ -24,6 +25,11 @@ class LlmException implements Exception {
 
   @override
   String toString() => status == null ? message : '$message (HTTP $status)';
+}
+
+/// Ответ упёрся в предел длины (`finish_reason: length`) — текст обрезан.
+class ResponseTruncated extends LlmException {
+  const ResponseTruncated([int? status]) : super('Ответ модели обрезан. Достигнут предел длины ответа', status);
 }
 
 class ContextLengthExceeded extends LlmException {
@@ -75,7 +81,16 @@ class OpenAiCompatibleProvider implements LlmProvider {
     bool finished = false;
     final cancelled = Completer<String>();
     stop?.onStop = () => cancelled.completeError(const NotesStopped());
-    Future<String> send({bool completionTokens = false}) async {
+    // заметки длинной встречи не помещаются в 4096 токенов ответа, а рассуждающие модели
+    // тратят этот же предел на рассуждения. сервер, которому столько нельзя, назовёт свой предел
+    final requested = switch (task) {
+      null => 32,
+      LlmTask.notes => 16384,
+      LlmTask.title => 128,
+      LlmTask.chat => 1024,
+    };
+    Future<String> send({bool completionTokens = false, int? limit}) async {
+      final maxTokens = limit ?? requested;
       if (finished || stop?.stopped == true) throw const NotesStopped();
       final request = await client.postUrl(chatCompletionsUri(url));
       if (finished || stop?.stopped == true) throw const NotesStopped();
@@ -91,12 +106,7 @@ class OpenAiCompatibleProvider implements LlmProvider {
               {'role': 'user', 'content': prompt},
             ],
             'stream': task == LlmTask.chat,
-            (completionTokens ? 'max_completion_tokens' : 'max_tokens'): switch (task) {
-              null => 32,
-              LlmTask.notes => 4096,
-              LlmTask.title => 128,
-              LlmTask.chat => 1024,
-            },
+            (completionTokens ? 'max_completion_tokens' : 'max_tokens'): maxTokens,
           }),
         ),
       );
@@ -107,7 +117,12 @@ class OpenAiCompatibleProvider implements LlmProvider {
         if (status < 200 || status >= 300) {
           final body = await utf8.decodeStream(response);
           if (status == 400 && !completionTokens && _rejectsMaxTokens(body)) {
-            return await send(completionTokens: true);
+            return await send(completionTokens: true, limit: limit);
+          }
+          // большой предел отклонён (модели нельзя столько или не хватает контекста) —
+          // один повтор с пределом сервера, а если он не назван — с прежними 4096
+          if (status == 400 && limit == null && maxTokens > _fallbackTokens && _limitRejected(body)) {
+            return await send(completionTokens: completionTokens, limit: _serverLimit(body, maxTokens));
           }
           throw _serverError(status, body);
         }
@@ -146,6 +161,35 @@ class OpenAiCompatibleProvider implements LlmProvider {
     }
   }
 
+  static const _fallbackTokens = 4096;
+
+  // «max_tokens is too large», «valid range of max_tokens is [1, 8192]», «maximum context length»
+  static bool _limitRejected(String body) {
+    final detail = body.toLowerCase();
+    return detail.contains('max_tokens') ||
+        detail.contains('max_completion_tokens') ||
+        detail.contains('max_output_tokens') ||
+        detail.contains('context') ||
+        detail.contains('output tokens') ||
+        detail.contains('completion tokens');
+  }
+
+  /// Предел из ответа сервера: «контекст 8192 … 616 in the messages» — остаток контекста,
+  /// иначе — наибольшее число меньше запрошенного («at most 4096», «[1, 8192]», «16384 > 8192»).
+  static int _serverLimit(String body, int requested) {
+    final context = RegExp(r'maximum context length is (\d+)').firstMatch(body);
+    final messages = RegExp(r'(\d+) in the messages').firstMatch(body);
+    if (context != null && messages != null) {
+      final rest = int.parse(context[1]!) - int.parse(messages[1]!);
+      return rest >= 256 ? min(rest, requested) : _fallbackTokens;
+    }
+    final named = [
+      for (final m in RegExp(r'\d+').allMatches(body))
+        if (int.parse(m[0]!) case final n when n >= 256 && n < requested) n,
+    ];
+    return named.isEmpty ? _fallbackTokens : named.reduce(max);
+  }
+
   // некоторые серверы принимают только max_tokens, другие явно требуют его заменить
   bool _rejectsMaxTokens(String body) {
     var message = body;
@@ -179,7 +223,7 @@ class OpenAiCompatibleProvider implements LlmProvider {
     if (event case {'choices': [Map<String, dynamic> choice, ...]}) {
       final reason = choice['finish_reason'];
       if (checking || reason == null || reason == 'stop') return choice;
-      if (reason == 'length') throw LlmException('Ответ модели обрезан. Достигнут предел длины ответа', status);
+      if (reason == 'length') throw ResponseTruncated(status);
     }
     throw const FormatException();
   }

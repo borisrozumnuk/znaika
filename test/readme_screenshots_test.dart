@@ -20,7 +20,7 @@ import 'package:macos_ui/macos_ui.dart';
 import 'package:meet_capture/meet_capture.dart';
 import 'package:znaika/app_globals.dart';
 import 'package:znaika/audio_player.dart';
-import 'package:znaika/chat_page.dart';
+import 'package:znaika/chats.dart';
 import 'package:znaika/database.dart';
 import 'package:znaika/home_page.dart';
 import 'package:znaika/live_transcriber.dart';
@@ -31,6 +31,7 @@ import 'package:znaika/recorder_controller.dart';
 import 'package:znaika/setup_page.dart';
 import 'package:znaika/transcriber.dart';
 import 'package:znaika/ui.dart';
+import 'package:znaika/window_shell.dart';
 
 final _enabled = Platform.environment['ZNAIKA_SCREENSHOTS'] == '1';
 const _window = Size(1180, 760);
@@ -88,6 +89,11 @@ void main() {
     for (final m in await meetingStore.list()) {
       meetings[m.title] = m;
     }
+    // Выполненная задача ретро — отмечена вчера: подпись «выполнена вчера» в «Моих задачах».
+    meetingStore.setDoneTasks(meetings['Ретро спринта 41']!.dir, [
+      (at: 12 * 60 + 41, text: 'скинуть Ане черновик релизных заметок', on: today.subtract(const Duration(hours: 6))),
+    ]);
+    await _saveDemoChats(meetings, today.add(Duration(hours: now.hour, minutes: now.minute)));
     await Directory('docs/screenshots').create(recursive: true);
   });
 
@@ -123,7 +129,7 @@ void main() {
   for (final mode in [ThemeMode.light, ThemeMode.dark]) {
     testWidgets('README: встреча с заметками — ${mode.name}', skip: !_enabled, variant: TargetPlatformVariant.only(TargetPlatform.macOS), (tester) async {
       await _pump(tester, const HomePage(), mode);
-      await tester.tap(find.text('Планирование релиза 2.4'));
+      await tester.tap(find.text('Планирование релиза 2.4').first);
       await _settle(tester);
       // Прослушано больше четверти — видно, как «волна» окрашивается.
       final wave = tester.getRect(find.byType(WaveformSeekBar));
@@ -142,8 +148,6 @@ void main() {
     });
 
     testWidgets('README: чат по встречам — ${mode.name}', skip: !_enabled, variant: TargetPlatformVariant.only(TargetPlatform.macOS), (tester) async {
-      debugChatDemo = _chatDemo(meetings);
-      addTearDown(() => debugChatDemo = null);
       await _pump(tester, const HomePage(), mode);
       // «Чат» доступен, когда HomePage прочитает файлы встреч (есть обработанные).
       final disabled = find.byWidgetPredicate((w) => w is MacosTooltip && w.message.startsWith('Чат заработает'));
@@ -151,9 +155,20 @@ void main() {
         await _settle(tester);
       }
       expect(disabled, findsNothing);
-      await tester.tap(find.text('Чат'));
+      await tester.tap(find.byWidgetPredicate((w) => w is NavItem && w.label == 'Спросить'));
+      await _settle(tester);
+      // Открыт свежий чат из списка «Чаты».
+      await tester.tap(find.text('Что решили по релизу 2.4?'));
       await _settle(tester);
       await _shot(tester, 'chat-${mode.name}', mode);
+      await _finish(tester);
+    });
+
+    testWidgets('README: мои задачи — ${mode.name}', skip: !_enabled, variant: TargetPlatformVariant.only(TargetPlatform.macOS), (tester) async {
+      await _pump(tester, const HomePage(), mode);
+      await tester.tap(find.byWidgetPredicate((w) => w is NavItem && w.label == 'Мои задачи'));
+      await _settle(tester);
+      await _shot(tester, 'tasks-${mode.name}', mode);
       await _finish(tester);
     });
 
@@ -186,7 +201,7 @@ void main() {
         progress: {gemmaE4b.package.id: 0.37, asrPackage.id: 1},
       );
       await _pump(tester, SetupPage(models: models, onContinue: () {}), mode, size: const Size(900, 760));
-      await _shot(tester, 'setup-${mode.name}', mode, size: const Size(900, 760), sidebar: 0);
+      await _shot(tester, 'setup-${mode.name}', mode, size: const Size(900, 760));
       await _finish(tester);
     });
   }
@@ -237,10 +252,10 @@ Future<void> _pump(WidgetTester tester, Widget home, ThemeMode mode, {Size size 
   await _settle(tester);
 }
 
-/// Снимок окна поверх подложки. Фон окна и боковой панели macos_ui оставляет прозрачным —
-/// в приложении сквозь него видна нативная «вибрация» macOS, — поэтому подложка (цвета
-/// боковой панели и контента, как у macOS), скругление, обводка и тень дорисовываются здесь.
-Future<void> _shot(WidgetTester tester, String name, ThemeMode mode, {Size size = _window, double sidebar = 260}) async {
+/// Снимок окна поверх подложки. Фон основной области macos_ui оставляет прозрачным — в
+/// приложении под ним фон окна macOS, — поэтому подложка, скругление, обводка и тень
+/// дорисовываются здесь. Боковую панель и колонку списка каркас окна красит сам.
+Future<void> _shot(WidgetTester tester, String name, ThemeMode mode, {Size size = _window}) async {
   const scale = 2.0;
   final dark = mode == ThemeMode.dark;
   final boundary = tester.renderObject<RenderRepaintBoundary>(find.byKey(_frameKey));
@@ -260,12 +275,6 @@ Future<void> _shot(WidgetTester tester, String name, ThemeMode mode, {Size size 
     canvas.save();
     canvas.clipRRect(rrect);
     canvas.drawRect(rect, Paint()..color = Color(dark ? 0xFF1E1E1E : 0xFFFFFFFF));
-    if (sidebar > 0) {
-      canvas.drawRect(
-        Rect.fromLTWH(rect.left, rect.top, sidebar, rect.height),
-        Paint()..color = Color(dark ? 0xFF2C2B30 : 0xFFEBEAEF),
-      );
-    }
     canvas.scale(1 / scale);
     canvas.drawImage(window, rect.topLeft * scale, Paint());
     canvas.restore();
@@ -373,9 +382,9 @@ List<_Demo> _demoMeetings(DateTime today) => [
 - Офлайн-режим — в 2.5, до тех пор за фича-флагом.
 
 ## Задачи
-- [ ] Аня — подготовить релизные заметки — к среде [00:02:40]
-- [ ] Дима — починить потерю правок при конфликте синхронизации — к 2.5 [00:01:31]
-- [ ] Я — согласовать дату релиза с поддержкой — завтра [00:02:25]
+- [ ] Аня — подготовить релизные заметки к среде [00:02:40]
+- [ ] Дима — починить потерю правок при конфликте синхронизации к 2.5 [00:01:31]
+- [ ] Я — согласовать дату релиза с поддержкой до завтра [00:02:25]
 
 ## Открытые вопросы
 - Нужен ли отдельный анонс для корпоративных клиентов?''',
@@ -392,8 +401,8 @@ List<_Demo> _demoMeetings(DateTime today) => [
 Онбординг сокращён до трёх шагов, регистрация — после первого полезного действия.
 
 ## Задачи
-- [ ] Марина — финальные макеты — к пятнице [00:05:12]
-- [ ] Я — оценить доработку API регистрации — до среды [00:07:40]''',
+- [ ] Марина — финальные макеты к пятнице [00:05:12]
+- [ ] Я и Марина — оценить доработку API регистрации до среды [00:07:40]''',
       ),
       (
         title: 'Интервью: frontend-разработчик',
@@ -406,8 +415,13 @@ List<_Demo> _demoMeetings(DateTime today) => [
         title: 'Ретро спринта 41',
         at: today.subtract(const Duration(days: 2)).add(const Duration(hours: 15)),
         minutes: 41,
-        transcript: const ['[00:00:02] Я: Что прошло хорошо в этом спринте?'],
-        summary: '## Кратко\nСпринт закрыт на 85%; мешали долгие ревью. Договорились о ревью в течение дня.',
+        transcript: const [
+          '[00:00:02] Я: Что прошло хорошо в этом спринте?',
+          '[00:12:30] Аня: Мне бы черновик релизных заметок пораньше.',
+          '[00:12:41] Я: Скину сегодня вечером.',
+        ],
+        summary: '## Кратко\nСпринт закрыт на 85%; мешали долгие ревью. Договорились о ревью в течение дня.\n\n'
+            '## Задачи\n- [x] Я — скинуть Ане черновик релизных заметок [00:12:41]',
       ),
       (
         title: 'Бюджет на маркетинг Q4',
@@ -438,7 +452,41 @@ final _recorderDemo = (
   ],
   partial: const PartialUtterance('system', 750, 'И ещё по рекламе: кампания в поиске'),
   levels: const CaptureLevels(system: -18, mic: -42),
+  marks: const <MeetingMark>[
+    (at: Duration(minutes: 4, seconds: 12), text: 'Уточнить, считаем ли удержание по когортам'),
+    (at: Duration(minutes: 12, seconds: 7), text: 'Дата раскатки'),
+  ],
 );
+
+/// Чаты для «Спросить»: свежий — с ответами со ссылками, ниже — пара прошлых.
+Future<void> _saveDemoChats(Map<String, Meeting> m, DateTime now) async {
+  SavedSource source(Meeting meeting, int fragments) => SavedSource(
+        folder: meeting.dir.path.split('/').last,
+        title: meeting.title,
+        startedAt: meeting.startedAt,
+        durationSeconds: meeting.durationSeconds,
+        fragments: fragments,
+      );
+  final fresh = chatStore.create(now.subtract(const Duration(minutes: 7)))
+    ..updatedAt = now.subtract(const Duration(minutes: 5));
+  for (final (i, demo) in _chatDemo(m).indexed) {
+    fresh.turns.add(SavedTurn(
+      question: demo.question,
+      answer: demo.answer,
+      model: localChatModel,
+      sources: [for (final meeting in demo.sources) source(meeting, 3 - i)],
+    ));
+  }
+  await chatStore.save(fresh);
+  for (final (days, questions) in [
+    (1, ['Кого мы интервьюировали на фронтенд?']),
+    (4, ['Сколько осталось бюджета на Q4?', 'А на рекламу?', 'Кто это согласует?']),
+  ]) {
+    final at = now.subtract(Duration(days: days, hours: 2));
+    await chatStore.save(chatStore.create(at)
+      ..turns.addAll([for (final q in questions) SavedTurn(question: q, answer: '—', model: localChatModel)]));
+  }
+}
 
 List<({String question, String answer, List<Meeting> sources})> _chatDemo(Map<String, Meeting> m) => [
       (

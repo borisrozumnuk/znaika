@@ -13,11 +13,12 @@ import 'package:znaika/database.dart';
 import 'package:znaika/home_page.dart';
 import 'package:znaika/live_transcriber.dart';
 import 'package:znaika/main.dart' show ZnaikaApp;
+import 'package:znaika/meeting_view.dart';
 import 'package:znaika/meetings.dart';
 import 'package:znaika/model_manager.dart';
 import 'package:znaika/model_manifest.dart';
 import 'package:znaika/transcriber.dart';
-import 'package:znaika/ui.dart';
+import 'package:znaika/window_shell.dart';
 
 class _Models extends ModelManager {
   _Models(super.modelsDir);
@@ -167,7 +168,17 @@ void main() {
     expect(finder, expected);
   }
 
+  // окно как на макетах: боковая панель с подписями разделов, список встреч и встреча
+  void windowSize(WidgetTester tester) {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+  }
+
+  Finder nav(String label) => find.byWidgetPredicate((w) => w is NavItem && w.label == label);
+
   Future<void> openWindow(WidgetTester tester, {bool withIcon = false}) async {
+    windowSize(tester);
     if (withIcon) menuBarSetting.set(true);
     await tester.pumpWidget(MacosApp(home: HomePage(startLive: (_) async => _SilentLive())));
     await waitFor(tester, find.text('Прошлая встреча'));
@@ -175,10 +186,22 @@ void main() {
 
   Future<void> openPrevious(WidgetTester tester) async {
     await openWindow(tester);
-    await tester.tap(find.text('Прошлая встреча'));
-    await waitFor(tester, find.text('Шаблон:'));
+    await tester.tap(find.text('Прошлая встреча').first);
+    await waitFor(tester, find.byType(MeetingView));
     expect(find.text('Начать запись'), findsNothing);
   }
+
+  /// Кнопки экрана записи: ключ — команда и ревизия контроллера на момент построения.
+  Finder button(String command) => find.byWidgetPredicate(
+    (w) => switch (w.key) {
+      ValueKey(value: (final String c, int _)) => c == command,
+      _ => false,
+    },
+  );
+
+  // идёт запись — у уровня микрофона его название; на паузе — «на паузе» в строке под названием
+  final recordingNow = find.text('Вы · Тестовый микрофон');
+  final pausedNow = find.textContaining(RegExp(r'с \d\d:\d\d · на паузе'), findRichText: true);
 
   Future<void> changeTemplate(WidgetTester tester, String name) async {
     await tester.tap(find.text('Рабочая встреча'));
@@ -193,19 +216,19 @@ void main() {
     expect(calls, isEmpty);
     await select('Настройки…');
     await tester.pumpAndSettle();
-    final checkbox = find.byType(MacosCheckbox);
+    final checkbox = find.byType(MacosSwitch);
     await tester.tap(checkbox);
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(calls.map((c) => c.method), unorderedEquals(['show', 'requestPermission']));
     calls.clear();
     await tester.tap(checkbox);
-    await tester.pump();
+    await tester.pumpAndSettle();
     permission.complete();
     await tester.pump();
     expect(calls.last.method, 'hide');
-    expect(tester.widget<MacosCheckbox>(checkbox).value, isFalse);
+    expect(tester.widget<MacosSwitch>(checkbox).value, isFalse);
     await tester.tap(checkbox);
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(calls.map((c) => c.method), ['hide', 'show']);
     await closeWindow(tester);
     expect(calls.last.method, 'hide');
@@ -216,11 +239,12 @@ void main() {
   }, variant: macOS);
 
   testWidgets('при сохраненном флажке иконка появляется один раз после первоначальной настройки', (tester) async {
+    windowSize(tester);
     menuBarSetting.set(true);
     await tester.pumpWidget(const ZnaikaApp());
-    await waitFor(tester, find.text('Подготовка Znaika'));
+    await waitFor(tester, find.text('Знакомьтесь, Znaika'));
     expect(calls, isEmpty);
-    final download = find.widgetWithText(PushButton, 'Скачать');
+    final download = find.ancestor(of: find.textContaining('Скачать'), matching: find.byType(PushButton));
     await tester.ensureVisible(download);
     await tester.tap(download);
     await tester.pumpAndSettle();
@@ -233,14 +257,14 @@ void main() {
     await closeWindow(tester);
   }, variant: macOS);
 
-  testWidgets('Cmd+N открывает экран записи без запуска захвата', (tester) async {
+  testWidgets('«Записать» открывает экран записи без запуска захвата', (tester) async {
     await openPrevious(tester);
-    final item = menuItem('Новая запись');
-    expect(item['shortcutTrigger'], LogicalKeyboardKey.keyN.keyId);
-    expect(item['shortcutModifiers'], 1); // Cmd
-    await select('Новая запись');
-    await tester.pumpAndSettle();
-    expect(find.text('Начать запись'), findsOneWidget);
+    final item = menuItem('Начать запись');
+    expect(item['shortcutTrigger'], LogicalKeyboardKey.keyR.keyId);
+    await tester.tap(find.byType(SidebarRecordButton));
+    await waitFor(tester, button('start'));
+    expect(find.text('Новая встреча'), findsOneWidget);
+    expect(recordingNow, findsNothing);
     expect(menuItem('Начать запись')['enabled'], isTrue);
     await closeWindow(tester);
   }, variant: macOS);
@@ -248,14 +272,14 @@ void main() {
   testWidgets('старт из меню "Встреча", пауза в окне и остановка из меню открывают одну новую встречу', (tester) async {
     await openPrevious(tester);
     await select('Начать запись');
-    await waitFor(tester, find.text('Микрофон: Тестовый микрофон'));
+    await waitFor(tester, recordingNow);
     expect(menuItem('Остановить запись')['enabled'], isTrue);
-    await tester.tap(find.byType(PauseButton));
+    await tester.tap(button('pause'));
     await tester.pump();
-    expect(find.text('Пауза'), findsOneWidget);
-    await tester.tap(find.text('Прошлая встреча'));
-    await waitFor(tester, find.text('Шаблон:'));
-    expect(find.text('Пауза'), findsNothing);
+    expect(pausedNow, findsOneWidget);
+    await tester.tap(find.text('Прошлая встреча').first);
+    await waitFor(tester, find.byType(MeetingView));
+    expect(pausedNow, findsNothing);
     await select('Остановить запись');
 
     // одна встреча в боковой панели и ее заголовок в открытом окне
@@ -263,7 +287,7 @@ void main() {
     await waitFor(tester, find.textContaining('17 с'));
     expect(find.text('Встреча без речи'), findsNWidgets(2));
     expect(find.text('Прошлая встреча'), findsOneWidget);
-    expect(find.byType(PauseButton), findsNothing);
+    expect(button('pause'), findsNothing);
     expect(menuItem('Начать запись')['enabled'], isTrue);
     expect(File('$dir/transcript.md').existsSync(), isTrue);
     await closeWindow(tester);
@@ -272,15 +296,16 @@ void main() {
   testWidgets('отпускание кнопки после команды из иконки не продолжает и не начинает запись', (tester) async {
     await openWindow(tester, withIcon: true);
     await selectIcon('start');
-    await waitFor(tester, find.text('Микрофон: Тестовый микрофон'));
-    final pause = await tester.startGesture(tester.getCenter(find.byType(PauseButton)));
+    await tester.tap(find.byType(SidebarRecordButton));
+    await waitFor(tester, recordingNow);
+    final pause = await tester.startGesture(tester.getCenter(button('pause')));
     await selectIcon('pause');
     await tester.pump();
     await pause.up();
     await tester.pump();
     expectIcon('yellow', ['resume', 'stop']);
 
-    final stop = await tester.startGesture(tester.getCenter(find.byType(RecordButton)));
+    final stop = await tester.startGesture(tester.getCenter(button('stop')));
     final stopped = selectIcon('stop');
     await waitFor(tester, find.text('Встреча без речи'));
     await stopped;
@@ -293,24 +318,26 @@ void main() {
   testWidgets('старт из иконки сбрасывает предварительный выбор, остановка в окне открывает встречу с новым шаблоном', (tester) async {
     await openWindow(tester, withIcon: true);
     expectIcon('white', ['start']);
+    await tester.tap(find.byType(SidebarRecordButton));
+    await waitFor(tester, button('start'));
     await changeTemplate(tester, 'Дейли');
 
     await selectIcon('start');
-    await waitFor(tester, find.text('Микрофон: Тестовый микрофон'));
+    await waitFor(tester, recordingNow);
     expectIcon('red', ['pause', 'stop']);
     expect(find.text('Рабочая встреча'), findsOneWidget);
     expect(await tester.runAsync(() => Meeting.noteTemplateIdOf(Directory(dir))), 'work');
-    await tester.tap(find.byType(PauseButton));
+    await tester.tap(button('pause'));
     await tester.pump();
-    expect(find.text('Пауза'), findsOneWidget);
+    expect(pausedNow, findsOneWidget);
     expectIcon('yellow', ['resume', 'stop']);
     await changeTemplate(tester, 'Ретро');
 
     await selectIcon('resume');
     await tester.pump();
     expectIcon('red', ['pause', 'stop']);
-    expect(find.text('Микрофон: Тестовый микрофон'), findsOneWidget);
-    await tester.tap(find.byType(RecordButton));
+    expect(recordingNow, findsOneWidget);
+    await tester.tap(button('stop'));
     await waitFor(tester, find.text('Встреча без речи'));
     await waitFor(tester, find.textContaining('17 с'));
     expectIcon('white', ['start']);
@@ -321,16 +348,18 @@ void main() {
 
   testWidgets('пауза и остановка из иконки сохраняют поиск и открытую встречу после старта в окне', (tester) async {
     await openWindow(tester, withIcon: true);
-    await tester.tap(find.byType(RecordButton));
-    await waitFor(tester, find.text('Микрофон: Тестовый микрофон'));
+    await tester.tap(find.byType(SidebarRecordButton));
+    await waitFor(tester, button('start'));
+    await tester.tap(button('start'));
+    await waitFor(tester, recordingNow);
     expectIcon('red', ['pause', 'stop']);
-    final search = find.descendant(of: find.byType(MacosSearchField), matching: find.byType(EditableText));
+    final search = find.byWidgetPredicate((w) => w is MacosTextField && w.placeholder == 'Поиск по встречам');
     await tester.enterText(search, 'встреча');
     await waitFor(tester, find.text('Найдено: 1'));
     // в результате поиска тот же текст встречается еще и в подсвеченном фрагменте
     Finder title(String value) => find.byWidgetPredicate((w) => w is Text && w.data == value);
     await tester.tap(title('Прошлая встреча'));
-    await waitFor(tester, find.text('Шаблон:'));
+    await waitFor(tester, find.byType(MeetingView));
 
     await selectIcon('pause');
     await tester.pump();
@@ -350,12 +379,10 @@ void main() {
   testWidgets('запуск и остановка из иконки оставляют открытым чат с черновиком вопроса', (tester) async {
     await models.start();
     await openWindow(tester, withIcon: true);
-    final unavailable = find.ancestor(of: find.text('Чат'), matching: find.byType(MacosTooltip));
-    await waitFor(tester, unavailable, expected: findsNothing);
-    await tester.tap(find.text('Чат'));
-    await waitFor(tester, find.text('Чат по встречам'));
-    const draft = 'Кто готовит отчет?';
+    await tester.tap(nav('Спросить'));
     final question = find.descendant(of: find.byType(ChatPage), matching: find.byType(EditableText));
+    await waitFor(tester, question);
+    const draft = 'Кто готовит отчет?';
     await tester.enterText(question, draft);
 
     await selectIcon('start');
@@ -363,12 +390,19 @@ void main() {
     expectIcon('red', ['pause', 'stop']);
     expect(find.text(draft), findsOneWidget);
     final stopped = selectIcon('stop');
-    await waitFor(tester, find.text('Встреча без речи'));
+    // встреча обрабатывается в фоне, чат остаётся на экране: колонки встреч сейчас нет
+    await waitFor(tester, find.text('Встреча без речи'), expected: findsNothing);
+    for (var i = 0; i < 30; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
     await stopped;
     expectIcon('white', ['start']);
-    expect(find.text('Встреча без речи'), findsOneWidget);
-    expect(find.text('Чат по встречам'), findsOneWidget);
+    expect(find.byType(ChatPage), findsOneWidget);
     expect(find.text(draft), findsOneWidget);
+    // новая встреча — в списке встреч, чат остался открытым
+    await tester.tap(nav('Встречи'));
+    await waitFor(tester, find.text('Встреча без речи'));
     await closeWindow(tester);
   }, variant: macOS);
 
@@ -378,7 +412,9 @@ void main() {
       throw PlatformException(code: 'permission', message: denial);
     });
     await openWindow(tester, withIcon: true);
-    await tester.tap(find.byType(RecordButton));
+    await tester.tap(find.byType(SidebarRecordButton));
+    await waitFor(tester, button('start'));
+    await tester.tap(button('start'));
     await waitFor(tester, find.text(denial));
     expect(find.text('Начать запись'), findsOneWidget);
     expect(menuItem('Начать запись')['enabled'], isTrue);

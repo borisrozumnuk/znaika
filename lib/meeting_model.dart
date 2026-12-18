@@ -8,6 +8,7 @@ import 'external_profile.dart';
 import 'llm_provider.dart';
 import 'meetings.dart';
 import 'model_manifest.dart';
+import 'my_tasks.dart';
 import 'note_templates.dart';
 import 'summarizer.dart';
 import 'summary_models.dart';
@@ -24,6 +25,9 @@ class MeetingModel {
     final profile = choice.external;
     return profile == null ? MeetingModel._local(choice.effective) : MeetingModel._external(profile);
   }
+
+  /// Название для подписи «Заметки · Gemma 4 E4B, 11:49».
+  String get name => external?.name ?? local!.name;
 
   bool sameChatProvider(MeetingModel other) {
     final a = external;
@@ -55,6 +59,7 @@ class MeetingModel {
       }
       final lines = await meeting.readTranscript();
       if (lines.isEmpty) throw const LlmException('В расшифровке нет реплик.');
+      final marks = await readTaskMarks(meeting);
       await writeMeetingNotes(
         provider(),
         lines,
@@ -64,7 +69,10 @@ class MeetingModel {
         stop: stop,
         template: template,
         userName: userName,
+        // Пометки «Я» — каждый раз заново: правка пометок учитывается при пересоздании.
+        marks: marksForNotes(await meeting.marks()),
       );
+      await carryTaskMarks(store, meeting, marks);
       store.setNoteTemplate(meeting.dir, template.id);
       await store.notesRegenerated(meeting);
     } on NotesStopped {
@@ -119,6 +127,8 @@ Future<String> generateRecordedNotes(
   void Function(Object error)? onTitleError,
   NoteTemplate template = workMeetingTemplate,
   String? userName,
+  List<MeetingMark> marks = const [],
+  bool writeTitle = true,
 }) async {
   if (model == null) throw unavailableModel;
   await waitForSummaryModel(model.local, (stage) => onProgress?.call(stage), stop: stop);
@@ -134,7 +144,10 @@ Future<String> generateRecordedNotes(
           stop: stop,
           template: template,
           userName: userName,
+          marks: marksForNotes(marks),
         );
+  // Название вписали сами — модель его не придумывает.
+  if (!writeTitle) return '';
   onProgress?.call('Придумываю заголовок…');
   onText?.call(summary);
   return createMeetingTitle(provider, summary, stop: stop, onError: onTitleError);

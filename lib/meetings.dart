@@ -8,6 +8,23 @@ import 'database.dart';
 import 'echo_filter.dart';
 import 'speaker_emoji.dart';
 
+/// Отметка «Не моя задача» в meeting.json (ADR 0020): секунда момента задачи (null — у задачи
+/// нет времени) и её текст.
+typedef NotMineMark = ({int? at, String text});
+
+/// Когда задачу встречи отметили выполненной: момент и текст задачи, как у [NotMineMark].
+typedef DoneMark = ({int? at, String text, DateTime on});
+
+/// Пометка: момент встречи, который отметил «Я», и подпись (может быть пустой).
+typedef MeetingMark = ({Duration at, String text});
+
+/// Заголовок встречи, пока его не вписали и не придумала модель.
+const untitledMeeting = 'Без названия';
+
+/// Заголовок не вписан: [untitledMeeting] или прежний «Новая встреча» — у встреч, записанных
+/// до переименования и ещё не обработанных.
+bool isUntitled(String title) => title == untitledMeeting || title == 'Новая встреча';
+
 /// Встреча = папка записи: transcript.md, summary.md и meeting.json; звук — system.wav и
 /// mic.wav, пока встреча не обработана, затем сжатый audio.m4a для прослушивания
 /// (см. [MeetingStore.archiveAudio]).
@@ -43,6 +60,9 @@ class Meeting {
   /// [noteTemplateId] по папке встречи — для встречи, которая ещё обрабатывается.
   static Future<String?> noteTemplateIdOf(Directory dir) => _metaString(dir, 'noteTemplate');
 
+  /// Заголовок из meeting.json — свежий, даже если объект встречи старый.
+  static Future<String?> titleOf(Directory dir) => _metaString(dir, 'title');
+
   static Future<String?> _metaString(Directory dir, String key) async {
     final file = File('${dir.path}/meeting.json');
     if (!await file.exists()) return null;
@@ -56,6 +76,12 @@ class Meeting {
     }
   }
 
+  /// Когда звук убран по сроку хранения (Настройки → «Запись звука встречи»); null — не убирали.
+  Future<DateTime?> audioRemoved() async => switch (await _metaString(dir, 'audioRemoved')) {
+        final at? => DateTime.tryParse(at),
+        null => null,
+      };
+
   /// Заметки написаны до того, как собеседники получили имена: их стоит пересоздать.
   Future<bool> notesOutdated() async {
     final file = File('${dir.path}/meeting.json');
@@ -64,6 +90,74 @@ class Meeting {
       return (jsonDecode(await file.readAsString()) as Map)['notesOutdated'] == true;
     } on FormatException {
       return false;
+    }
+  }
+
+  /// Кто и когда написал заметки: модель (у встреч до этой подписи — null) и время
+  /// файла заметок; null — заметок нет.
+  Future<({String? model, DateTime at})?> notesBy() async {
+    if (!await summaryFile.exists()) return null;
+    final at = await summaryFile.lastModified();
+    final meta = await File('${dir.path}/meeting.json').exists()
+        ? await File('${dir.path}/meeting.json').readAsString().then(jsonDecode).catchError((_) => null)
+        : null;
+    return (model: meta is Map && meta['notesModel'] is String ? meta['notesModel'] as String : null, at: at);
+  }
+
+  /// Задачи, отмеченные «Не моя задача».
+  Future<Set<NotMineMark>> notMineTasks() async {
+    final file = File('${dir.path}/meeting.json');
+    if (!await file.exists()) return {};
+    try {
+      return switch ((jsonDecode(await file.readAsString()) as Map)['notMineTasks']) {
+        final List<Object?> marks => {
+            for (final m in marks)
+              if (m case {'text': final String text}) (at: m['at'] is int ? m['at'] as int : null, text: text),
+          },
+        _ => {},
+      };
+    } on FormatException {
+      return {};
+    }
+  }
+
+  /// Пометки встречи по времени.
+  Future<List<MeetingMark>> marks() => marksOf(dir);
+
+  /// [marks] по папке встречи — и для встречи, которая ещё записывается или обрабатывается.
+  static Future<List<MeetingMark>> marksOf(Directory dir) async {
+    final file = File('${dir.path}/meeting.json');
+    if (!await file.exists()) return [];
+    try {
+      return switch ((jsonDecode(await file.readAsString()) as Map)['marks']) {
+        final List<Object?> marks => [
+            for (final m in marks)
+              if (m case {'at': final num at}) (at: Duration(milliseconds: (at * 1000).round()), text: m['text'] is String ? (m['text'] as String).trim() : ''),
+          ]..sort((a, b) => a.at.compareTo(b.at)),
+        _ => [],
+      };
+    } on FormatException {
+      return [];
+    }
+  }
+
+  /// Когда задачи встречи отметили выполненными — подпись «выполнена вчера» в «Моих задачах».
+  /// Отметка «выполнено» — в summary.md, здесь только дата.
+  Future<List<DoneMark>> doneTasks() async {
+    final file = File('${dir.path}/meeting.json');
+    if (!await file.exists()) return [];
+    try {
+      return switch ((jsonDecode(await file.readAsString()) as Map)['doneTasks']) {
+        final List<Object?> marks => [
+            for (final m in marks)
+              if (m case {'text': final String text, 'on': final String on})
+                if (DateTime.tryParse(on) case final date?)
+                  (at: m['at'] is int ? m['at'] as int : null, text: text, on: date),
+          ],
+        _ => [],
+      };
+    } on FormatException {
+      return [];
     }
   }
 
@@ -163,8 +257,35 @@ class MeetingStore {
   }
 
   /// пользователь может закрыть окно сразу после нажатия "Остановить"
+  /// Заметки написала модель [name] — подпись над заметками.
+  void setNotesModel(Directory dir, String name) => _updateMetaSync(dir, {'notesModel': name});
+
   /// Встреча выгружена в папку автоэкспорта файлом [path].
   void setExportedFile(Directory dir, String path) => _updateMetaSync(dir, {'exportedFile': path});
+
+  /// «Не моя задача» — список [Meeting.notMineTasks]; пустой убирается из meeting.json.
+  void setNotMineTasks(Directory dir, Set<NotMineMark> marks) => _updateMetaSync(dir, {
+        'notMineTasks': marks.isEmpty ? null : [for (final m in marks) {'at': ?m.at, 'text': m.text}],
+      });
+
+  /// Пометки встречи — [Meeting.marks]: по времени, целые секунды; пустой список убирается из meeting.json.
+  void setMarks(Directory dir, List<MeetingMark> marks) {
+    final sorted = [...marks]..sort((a, b) => a.at.compareTo(b.at));
+    _updateMetaSync(dir, {
+      'marks': sorted.isEmpty
+          ? null
+          : [
+              for (final m in sorted) {'at': m.at.inSeconds, 'text': m.text.trim()},
+            ],
+    });
+  }
+
+  /// Даты «выполнено» — список [Meeting.doneTasks]; пустой убирается из meeting.json.
+  void setDoneTasks(Directory dir, List<DoneMark> marks) => _updateMetaSync(dir, {
+        'doneTasks': marks.isEmpty
+            ? null
+            : [for (final m in marks) {'at': ?m.at, 'text': m.text, 'on': m.on.toIso8601String()}],
+      });
 
   /// Шаблон заметок встречи: им пишутся следующие заметки и «Пересоздать заметки»;
   /// null — шаблон по умолчанию.
@@ -372,6 +493,25 @@ class MeetingStore {
   /// и сжимаются в audio.m4a (~14 МБ на час) для прослушивания. Не удалось — WAV остаются.
   Future<bool> archiveAudio(Directory dir) => archiveMeetingAudio(dir);
 
+  /// Звук встречи можно убрать по сроку хранения: встреча обработана (есть расшифровка,
+  /// обработка не идёт) и у неё есть сжатый audio.m4a. WAV необработанной встречи — нельзя.
+  Future<bool> audioExpirable(Meeting meeting) async =>
+      await meeting.audioFile.exists() &&
+      await meeting.transcriptFile.exists() &&
+      (await _readMeta(meeting.dir))?['processing'] != true;
+
+  /// Убирает звук встречи по сроку хранения: audio.m4a — через [moveToTrash] (в приложении —
+  /// в Корзину), волну плеера — насовсем; в meeting.json — когда убран.
+  Future<void> removeAudio(Meeting meeting, {required Future<void> Function(File file) moveToTrash, DateTime? now}) async {
+    if (meeting.dir.absolute.parent.path != recordingsDir.absolute.path) {
+      throw StateError('Не папка встречи: ${meeting.dir.path}');
+    }
+    await moveToTrash(meeting.audioFile);
+    final wave = File('${meeting.dir.path}/waveform.json');
+    if (await wave.exists()) await wave.delete();
+    _updateMetaSync(meeting.dir, {'audioRemoved': (now ?? DateTime.now()).toIso8601String()});
+  }
+
   /// Обработанные встречи, у которых ещё лежат WAV (записаны до сжатия звука или сжатие
   /// не удалось), — сжать при запуске. [skip] — папки, которые сейчас обрабатываются.
   Future<List<Directory>> unarchived({Set<String> skip = const {}}) async {
@@ -445,15 +585,18 @@ String normalizeForSearch(String text) => text.replaceAll('ё', 'е').replaceAll
 /// с префиксом. У FTS5 нет русской морфологии, поэтому окончание отрезается грубо:
 /// «пятница» → «пятниц*» найдёт и «пятницу», и «пятницы». null — искать нечего.
 String? searchExpression(String query) {
-  final words = normalizeForSearch(query.toLowerCase())
-      .split(RegExp(r'[^\p{L}\p{N}]+', unicode: true))
-      .where((w) => w.isNotEmpty)
-      .map((w) {
-    final cut = w.length >= 6 ? 2 : (w.length >= 4 && RegExp(r'^\p{L}+$', unicode: true).hasMatch(w) ? 1 : 0);
-    return '"${w.substring(0, w.length - cut)}"*';
-  }).toList();
+  final words = [for (final stem in searchStems(query)) '"$stem"*'];
   return words.isEmpty ? null : words.join(' ');
 }
+
+/// Основы слов запроса — как их ищет [searchExpression]: строчные, ё → е, без окончания.
+List<String> searchStems(String query) => normalizeForSearch(query.toLowerCase())
+    .split(RegExp(r'[^\p{L}\p{N}]+', unicode: true))
+    .where((w) => w.isNotEmpty)
+    .map((w) {
+  final cut = w.length >= 6 ? 2 : (w.length >= 4 && RegExp(r'^\p{L}+$', unicode: true).hasMatch(w) ? 1 : 0);
+  return w.substring(0, w.length - cut);
+}).toList();
 
 const _months = [
   'января', 'февраля', 'марта', 'апреля', 'мая', 'июня',
@@ -471,6 +614,59 @@ String formatMeetingTime(DateTime at, {DateTime? now}) {
   if (daysAgo == 1) return 'Вчера, $time';
   final date = '${at.day} ${_months[at.month - 1]}';
   return at.year == today.year ? '$date, $time' : '$date ${at.year}, $time';
+}
+
+String _clock(DateTime at) => '${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}';
+
+/// Когда шла встреча — для шапки: «Сегодня, 11:00–11:47 · 47 мин».
+String meetingWhen(Meeting meeting, {DateTime? now}) {
+  final seconds = meeting.durationSeconds;
+  final start = formatMeetingTime(meeting.startedAt, now: now);
+  if (seconds == null) return start;
+  final end = meeting.startedAt.add(Duration(seconds: seconds.round()));
+  return '$start–${_clock(end)} · ${formatDuration(seconds)}';
+}
+
+/// Раздел списка встреч по дате начала: «Сегодня», «Вчера», «На этой неделе»,
+/// «Прошлая неделя», дальше месяц («Ноябрь», в другом году — «Ноябрь 2025»).
+String meetingDateGroup(DateTime at, {DateTime? now}) {
+  final today = now ?? DateTime.now();
+  final todayDay = DateTime(today.year, today.month, today.day);
+  final day = DateTime(at.year, at.month, at.day);
+  final daysAgo = todayDay.difference(day).inDays;
+  if (daysAgo <= 0) return 'Сегодня';
+  if (daysAgo == 1) return 'Вчера';
+  final weekStart = todayDay.subtract(Duration(days: todayDay.weekday - 1));
+  if (!day.isBefore(weekStart)) return 'На этой неделе';
+  if (!day.isBefore(weekStart.subtract(const Duration(days: 7)))) return 'Прошлая неделя';
+  final month = _monthNames[at.month - 1];
+  return at.year == today.year ? month : '$month ${at.year}';
+}
+
+const _monthNames = [
+  'Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь',
+  'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь',
+];
+
+const _weekdays = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'];
+
+/// Строка под названием встречи в списке, внутри раздела по дате: время (или день, если
+/// раздел шире одного дня), длительность и собеседники.
+/// «11:00 · 47 мин · Аня, Дима», «Пт, 11 дек · 1 ч 05 мин · Ирина».
+String meetingListLine(Meeting meeting, {List<String> speakers = const [], DateTime? now}) {
+  final at = meeting.startedAt;
+  final group = meetingDateGroup(at, now: now);
+  final date = '${at.day} ${_months[at.month - 1].substring(0, 3)}';
+  final when = switch (group) {
+    'Сегодня' || 'Вчера' => _clock(at),
+    'На этой неделе' || 'Прошлая неделя' => '${_weekdays[at.weekday - 1]}, $date',
+    _ => date,
+  };
+  return [
+    when,
+    if (meeting.durationSeconds case final s?) formatDuration(s),
+    if (speakers.isNotEmpty) speakers.join(', '),
+  ].join(' · ');
 }
 
 /// Встреча одним Markdown-файлом: заголовок, дата и длительность, заметки, расшифровка.
