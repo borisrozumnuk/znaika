@@ -7,8 +7,8 @@ import 'log.dart';
 import 'recorder_controller.dart';
 
 /// Значок Znaika в строке меню macOS (канал `znaika/menuBar`, RecordingMenuBar.swift):
-/// цвет точки — состояние записи, подсказка — длительность, в меню — начать, пауза
-/// и остановить. Команды идут в тот же [RecorderController], что и у окна, и не меняют
+/// знак справа — состояние записи, подсказка — длительность, в меню — начать, пауза
+/// и остановить (ниже нативная часть добавляет «Открыть Znaika» и «Завершить Znaika»). Команды идут в тот же [RecorderController], что и у окна, и не меняют
 /// открытый экран (docs/spec/menu-bar-recording.md).
 class RecordingMenuBar {
   RecordingMenuBar(this.recorder, {bool requestPermission = false}) {
@@ -82,11 +82,7 @@ class RecordingMenuBar {
     _revision = recorder.revision;
     _send('show', {
       'version': _version,
-      'dot': switch (recorder.status) {
-        RecorderStatus.idle => 'white',
-        RecorderStatus.recording => 'red',
-        RecorderStatus.paused => 'yellow',
-      },
+      'state': recorder.status.name,
       'tooltip': _tooltip,
       'items': [
         _item('Начать новую запись', 'start', recorder.canStart),

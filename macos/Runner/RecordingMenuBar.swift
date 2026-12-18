@@ -19,7 +19,7 @@ final class RecordingMenuBar: NSObject, NSMenuDelegate, UNUserNotificationCenter
       case "show":
         guard let args = call.arguments as? [String: Any],
               let version = args["version"] as? Int,
-              let dot = args["dot"] as? String,
+              let state = args["state"] as? String,
               let tooltip = args["tooltip"] as? String,
               let rows = args["items"] as? [[String: Any]] else {
           return result(FlutterError(code: "args", message: "неверные параметры меню", details: nil))
@@ -34,7 +34,7 @@ final class RecordingMenuBar: NSObject, NSMenuDelegate, UNUserNotificationCenter
           item.representedObject = ["action": action, "version": version]
           return item
         }
-        self.show(dot: dot, tooltip: tooltip)
+        self.show(state: state, tooltip: tooltip)
       case "tooltip":
         self.statusItem?.button?.toolTip = call.arguments as? String
       case "hide":
@@ -77,40 +77,74 @@ final class RecordingMenuBar: NSObject, NSMenuDelegate, UNUserNotificationCenter
     }
   }
 
-  private func show(dot: String, tooltip: String) {
+  /// Показан ли значок: тогда закрытое окно только прячется (MainFlutterWindow).
+  var isShown: Bool { statusItem != nil }
+
+  private func show(state: String, tooltip: String) {
     if statusItem == nil {
       let menu = NSMenu()
       menu.autoenablesItems = false
       menu.delegate = self
       let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+      // Место, куда значок перетащили с ⌘, сохраняется между запусками.
+      item.autosaveName = "ZnaikaRecording"
+      item.isVisible = true
       item.menu = menu
       statusItem = item
     }
     statusItem?.button?.toolTip = tooltip
-    let color: NSColor = dot == "red" ? .systemRed : dot == "yellow" ? .systemYellow : .white
-    // Пауза отличается от записи не только цветом, но и формой — двумя полосками:
-    // красный и жёлтый различают не все.
-    let paused = dot == "yellow"
-    statusItem?.button?.image = NSImage(size: NSSize(width: 20, height: 20), flipped: false) { rect in
-      NSApp.applicationIconImage.draw(in: rect)
-      let mark = NSBezierPath()
-      if paused {
-        mark.appendRect(NSRect(x: 12, y: 0.5, width: 3, height: 8))
-        mark.appendRect(NSRect(x: 16, y: 0.5, width: 3, height: 8))
-      } else {
-        mark.appendOval(in: NSRect(x: 12, y: 1, width: 7, height: 7))
+    statusItem?.button?.image = RecordingMenuBar.icon(state: state)
+  }
+
+  /// Знак Znaika, как на иконке приложения: волна и справа строки текста. Справа же
+  /// состояние: идёт запись — вместо строк круг, пауза — две полоски. Картинка шаблонная:
+  /// macOS сама красит её под строку меню, как значки системы.
+  static func icon(state: String) -> NSImage {
+    let image = NSImage(size: NSSize(width: 21, height: 16), flipped: false) { _ in
+      NSColor.black.setFill()
+      // Волна: высоты столбиков — как на иконке приложения.
+      for (i, height) in [5.0, 13, 8, 15, 7].enumerated() {
+        let bar = NSRect(x: 0.5 + Double(i) * 2.6, y: (16 - height) / 2, width: 1.6, height: height)
+        NSBezierPath(roundedRect: bar, xRadius: 0.8, yRadius: 0.8).fill()
       }
-      color.setFill()
-      mark.fill()
-      NSColor.black.setStroke()
-      mark.stroke()
+      switch state {
+      case "recording":
+        NSBezierPath(ovalIn: NSRect(x: 14.5, y: 4.75, width: 6.5, height: 6.5)).fill()
+      case "paused":
+        // Короче и шире столбиков волны, чтобы не сливаться с ней.
+        for x in [15.0, 18.6] {
+          NSBezierPath(roundedRect: NSRect(x: x, y: 4.75, width: 2.4, height: 6.5), xRadius: 0.5, yRadius: 0.5).fill()
+        }
+      default:
+        for (y, width) in [(11.0, 5.5), (7.25, 4.0), (3.5, 5.5)] {
+          NSBezierPath(roundedRect: NSRect(x: 15, y: y, width: width, height: 1.5), xRadius: 0.75, yRadius: 0.75).fill()
+        }
+      }
       return true
     }
+    image.isTemplate = true
+    image.accessibilityDescription = "Znaika"
+    return image
   }
 
   // Пункты и номер меню фиксируются при открытии и не меняются до выбора.
+  // Под командами записи — окно и выход: без них при спрятанном окне Znaika не открыть
+  // и не завершить (её нет в Dock).
   func menuNeedsUpdate(_ menu: NSMenu) {
-    menu.items = items
+    let open = NSMenuItem(title: "Открыть Znaika", action: #selector(openWindow), keyEquivalent: "")
+    open.target = self
+    let quit = NSMenuItem(title: "Завершить Znaika", action: #selector(quitApp), keyEquivalent: "")
+    quit.target = self
+    menu.items = items + [.separator(), open, .separator(), quit]
+  }
+
+  @objc private func openWindow() {
+    MainFlutterWindow.showMain()
+  }
+
+  // Выход идёт через Flutter: во время записи он спросит, остановить ли её (lib/main.dart).
+  @objc private func quitApp() {
+    NSApp.terminate(nil)
   }
 
   @objc private func selectItem(_ sender: NSMenuItem) {

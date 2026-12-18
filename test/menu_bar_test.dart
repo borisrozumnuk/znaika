@@ -66,7 +66,7 @@ void main() {
     final menu = calls.single;
     expect(menu.method, 'show');
     expect(menu.arguments, {
-      'dot': 'white',
+      'state': 'idle',
       'tooltip': 'Znaika',
       'version': isA<int>(),
       'items': [
@@ -90,7 +90,7 @@ void main() {
     await tester.pump();
     expect(calls.map((c) => c.method), contains('requestPermission'));
     await select('start');
-    expect(menu()['dot'], 'red');
+    expect(menu()['state'], 'recording');
     bar.dispose();
     permission.complete();
     await tester.pump(const Duration(seconds: 3));
@@ -102,7 +102,7 @@ void main() {
   check('ход часов сохраняет открытое меню, пауза исключается из длительности', (tester) async {
     await recorder.start();
     final version = menu()['version'];
-    expect(menu()['dot'], 'red');
+    expect(menu()['state'], 'recording');
     expect(menu()['tooltip'], 'Znaika — идёт запись 00:00:00');
     expect(menu()['items'], [
       {'label': 'Начать новую запись', 'action': 'start', 'enabled': false},
@@ -114,7 +114,7 @@ void main() {
     expect(calls.last.arguments, 'Znaika — идёт запись 00:00:12');
     await select('pause', version: version);
     await tester.pump(const Duration(seconds: 30));
-    expect(menu()['dot'], 'yellow');
+    expect(menu()['state'], 'paused');
     expect(menu()['tooltip'], 'Znaika — пауза 00:00:12');
     expect(menu()['items'], [
       {'label': 'Начать новую запись', 'action': 'start', 'enabled': false},
@@ -148,7 +148,7 @@ void main() {
     await stop;
     expect(opened, [false]);
     expect(menu()['tooltip'], 'Znaika');
-    expect(menu()['dot'], 'white');
+    expect(menu()['state'], 'idle');
     await select('start');
     await select('stop', version: version);
     await tester.pump();
@@ -163,14 +163,14 @@ void main() {
     messenger.setMockMethodCallHandler(const MethodChannel('meet_capture'), (call) => permission.future);
     final start = select('start');
     await tester.pump();
-    expect(menu()['dot'], 'white');
+    expect(menu()['state'], 'idle');
     expect((menu()['items'] as List).every((item) => item['enabled'] == false), isTrue);
     await select('start');
     permission.completeError(PlatformException(code: 'denied', message: reason));
     await flushChannels(tester);
     await start;
     expect(recorder.error, reason);
-    expect(menu()['dot'], 'white');
+    expect(menu()['state'], 'idle');
     expect(menu()['items'][0]['enabled'], isTrue);
     bar.dispose();
     bar = RecordingMenuBar(recorder);
