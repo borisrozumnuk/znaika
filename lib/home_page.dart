@@ -35,11 +35,24 @@ import 'window_shell.dart';
 /// Окно приложения (docs/spec/redesign.md): боковая панель разделов, колонка со списком встреч
 /// и основная область — запись, выбранная встреча или «Спросить».
 class HomePage extends StatefulWidget {
-  const HomePage({super.key, this.startLive = LiveTranscriber.start, this.now = DateTime.now});
+  const HomePage({
+    super.key,
+    this.startLive = LiveTranscriber.start,
+    this.now = DateTime.now,
+    this.lookingAtWindow = _lookingAtWindow,
+  });
 
   /// Расшифровка на лету и часы записи — подменяются в тестах.
   final Future<LiveTranscriber> Function(String) startLive;
   final DateTime Function() now;
+
+  /// Смотрят ли на окно: Znaika активна и окно на экране. Подменяется в тестах.
+  final bool Function() lookingAtWindow;
+
+  static bool _lookingAtWindow() => switch (WidgetsBinding.instance.lifecycleState) {
+    null || AppLifecycleState.resumed => true,
+    _ => false,
+  };
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -301,6 +314,7 @@ class _HomePageState extends State<HomePage> {
     // Пункт меню «Начать/Остановить запись» меняет название вместе с записью.
     // Запись уже идёт, когда окно только открылось (демо для скриншотов), — на экране она.
     if (_recorder.recording) _recorderOpen = true;
+    _wasRecording = _recorder.recording;
     _recorder.addListener(_onRecordingChanged);
     beforeExit = _beforeExit;
     menuBarSetting.addListener(_updateMenuBar);
@@ -345,7 +359,19 @@ class _HomePageState extends State<HomePage> {
   /// запись из строки меню macOS не уводит от открытой встречи или чата
   /// (docs/spec/menu-bar-recording.md); на экран записи ведут «Записать», ⌃⌥R и меню «Встреча».
   void _onRecordingChanged() {
-    setState(() {});
+    final started = _recorder.recording && !_wasRecording;
+    _wasRecording = _recorder.recording;
+    setState(() {
+      // Запись началась, когда на окно не смотрели (Znaika не активна, окно спрятано или
+      // свёрнуто), — значит, из строки меню во время звонка. Окно откроют уже ради неё:
+      // во «Встречах» вместо последней встречи — запись. Раздел не меняется: чат или
+      // настройки остаются, запись встретит при переходе во «Встречи». Если на окно
+      // смотрят, экран не трогаем — человек мог читать встречу.
+      if (started && !widget.lookingAtWindow()) {
+        _recorderOpen = true;
+        _selected = null;
+      }
+    });
     // Запись идёт, начинается или сохраняется — закрытие окна её не прерывает: окно
     // только прячется (MainFlutterWindow.close).
     final recording = _recorder.recording || _recorder.busy;
@@ -356,6 +382,7 @@ class _HomePageState extends State<HomePage> {
   }
 
   bool _recordingSent = false;
+  bool _wasRecording = false;
 
   Future<T?> _system<T>(String method, [Object? arguments]) async {
     try {
