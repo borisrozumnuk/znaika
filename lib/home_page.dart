@@ -301,6 +301,7 @@ class _HomePageState extends State<HomePage> {
     // Запись уже идёт, когда окно только открылось (демо для скриншотов), — на экране она.
     if (_recorder.recording) _recorderOpen = true;
     _recorder.addListener(_onRecordingChanged);
+    beforeExit = _beforeExit;
     menuBarSetting.addListener(_updateMenuBar);
     _updateMenuBar();
     modelManager.addListener(_onModelsChanged);
@@ -342,7 +343,42 @@ class _HomePageState extends State<HomePage> {
   /// Пункты меню и строки списка меняются вместе с записью. Экран не переключается:
   /// запись из строки меню macOS не уводит от открытой встречи или чата
   /// (docs/spec/menu-bar-recording.md); на экран записи ведут «Записать», ⌃⌥R и меню «Встреча».
-  void _onRecordingChanged() => setState(() {});
+  void _onRecordingChanged() {
+    setState(() {});
+    // Запись идёт, начинается или сохраняется — закрытие окна её не прерывает: окно
+    // только прячется (MainFlutterWindow.windowShouldClose).
+    final recording = _recorder.recording || _recorder.busy;
+    if (recording != _recordingSent) {
+      _recordingSent = recording;
+      unawaited(_system('recording', recording));
+    }
+  }
+
+  bool _recordingSent = false;
+
+  Future<T?> _system<T>(String method, [Object? arguments]) async {
+    try {
+      return await const MethodChannel('znaika/system').invokeMethod<T>(method, arguments);
+    } on MissingPluginException {
+      return null; // тесты: нативной части нет
+    }
+  }
+
+  /// Выход во время записи (⌘Q, Dock, «Завершить Znaika» в строке меню): спросить
+  /// и сохранить встречу. Обработку прервёт выход — она продолжится при следующем запуске.
+  Future<bool> _beforeExit() async {
+    if (!_recorder.recording && !_recorder.busy) return true;
+    if (await _system<bool>('confirmQuit') == false) return false;
+    // Запись ещё запускается или уже сохраняется — дождаться.
+    for (var i = 0; i < 100 && _recorder.busy; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
+    if (_recorder.canStop) {
+      final result = await _recorder.stop(open: false);
+      if (result.error case final error?) logLine('Выход: запись не остановилась: $error');
+    }
+    return true;
+  }
 
   /// «Начать/Остановить запись» (⌃⌥R) из меню «Встреча»: начатая запись — на экране.
   /// [revision] — состояние, при котором строилось меню: устаревшая команда не выполняется.
@@ -376,6 +412,7 @@ class _HomePageState extends State<HomePage> {
     }
     _recorder.removeListener(_onRecordingChanged);
     menuBarSetting.removeListener(_updateMenuBar);
+    if (beforeExit == _beforeExit) beforeExit = null;
     _menuBar?.dispose();
     modelManager.removeListener(_onModelsChanged);
     summaryModelChoice.removeListener(_onModelsChanged);

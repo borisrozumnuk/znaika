@@ -16,7 +16,15 @@ class AppDelegate: FlutterAppDelegate {
     super.applicationDidFinishLaunching(notification)
   }
 
+  /// Окно спрятано, а не закрыто, если Znaika нужна без него (MainFlutterWindow.close).
+  /// AppKit всё равно спрашивает здесь, когда окно закрывают через Универсальный доступ.
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+    return !(MainFlutterWindow.main?.keepsRunning ?? false)
+  }
+
+  /// Щелчок по Znaika в Dock при спрятанном окне возвращает окно.
+  override func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+    if !flag { MainFlutterWindow.showMain() }
     return true
   }
 

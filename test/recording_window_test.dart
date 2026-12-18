@@ -148,9 +148,9 @@ void main() {
 
   Map icon() => calls.lastWhere((call) => call.method == 'show').arguments as Map;
 
-  void expectIcon(String dot, List<String> actions) {
+  void expectIcon(String state, List<String> actions) {
     final menu = icon();
-    expect(menu['dot'], dot);
+    expect(menu['state'], state);
     expect([
       for (final item in menu['items'])
         if (item['enabled']) item['action'],
@@ -313,7 +313,7 @@ void main() {
     await tester.pump();
     await pause.up();
     await tester.pump();
-    expectIcon('yellow', ['resume', 'stop']);
+    expectIcon('paused', ['resume', 'stop']);
 
     final stop = await tester.startGesture(tester.getCenter(button('stop')));
     final stopped = selectIcon('stop');
@@ -321,7 +321,7 @@ void main() {
     await stopped;
     await stop.up();
     await tester.pump();
-    expectIcon('white', ['start']);
+    expectIcon('idle', ['start']);
     await closeWindow(tester);
   }, variant: macOS);
 
@@ -329,30 +329,30 @@ void main() {
     tester,
   ) async {
     await openWindow(tester, withIcon: true);
-    expectIcon('white', ['start']);
+    expectIcon('idle', ['start']);
     await tester.tap(find.byType(SidebarRecordButton));
     await waitFor(tester, button('start'));
     await changeTemplate(tester, 'Дейли');
 
     await selectIcon('start');
     await waitFor(tester, recordingNow);
-    expectIcon('red', ['pause', 'stop']);
+    expectIcon('recording', ['pause', 'stop']);
     expect(find.text('Рабочая встреча'), findsOneWidget);
     expect(await tester.runAsync(() => Meeting.noteTemplateIdOf(Directory(dir))), 'work');
     await tester.tap(button('pause'));
     await tester.pump();
     expect(pausedNow, findsOneWidget);
-    expectIcon('yellow', ['resume', 'stop']);
+    expectIcon('paused', ['resume', 'stop']);
     await changeTemplate(tester, 'Ретро');
 
     await selectIcon('resume');
     await tester.pump();
-    expectIcon('red', ['pause', 'stop']);
+    expectIcon('recording', ['pause', 'stop']);
     expect(recordingNow, findsOneWidget);
     await tester.tap(button('stop'));
     await waitFor(tester, find.text('Встреча без речи'));
     await waitFor(tester, find.textContaining('17 с'));
-    expectIcon('white', ['start']);
+    expectIcon('idle', ['start']);
     expect(find.text('Встреча без речи'), findsNWidgets(2));
     expect(await tester.runAsync(() => Meeting.noteTemplateIdOf(Directory(dir))), 'retro');
     await closeWindow(tester);
@@ -364,7 +364,7 @@ void main() {
     await waitFor(tester, button('start'));
     await tester.tap(button('start'));
     await waitFor(tester, recordingNow);
-    expectIcon('red', ['pause', 'stop']);
+    expectIcon('recording', ['pause', 'stop']);
     final search = find.byWidgetPredicate((w) => w is MacosTextField && w.placeholder == 'Поиск по встречам');
     await tester.enterText(search, 'встреча');
     await waitFor(tester, find.text('Найдено: 1'));
@@ -375,12 +375,12 @@ void main() {
 
     await selectIcon('pause');
     await tester.pump();
-    expectIcon('yellow', ['resume', 'stop']);
+    expectIcon('paused', ['resume', 'stop']);
     expect(title('Прошлая встреча'), findsNWidgets(2));
     final stopped = selectIcon('stop');
     await waitFor(tester, find.text('Встреча без речи'));
     await stopped;
-    expectIcon('white', ['start']);
+    expectIcon('idle', ['start']);
     expect(find.text('встреча'), findsOneWidget);
     expect(find.text('Найдено: 2'), findsOneWidget);
     expect(title('Прошлая встреча'), findsNWidgets(2));
@@ -399,7 +399,7 @@ void main() {
 
     await selectIcon('start');
     await tester.pump();
-    expectIcon('red', ['pause', 'stop']);
+    expectIcon('recording', ['pause', 'stop']);
     expect(find.text(draft), findsOneWidget);
     final stopped = selectIcon('stop');
     // встреча обрабатывается в фоне, чат остаётся на экране: колонки встреч сейчас нет
@@ -409,7 +409,7 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     }
     await stopped;
-    expectIcon('white', ['start']);
+    expectIcon('idle', ['start']);
     expect(find.byType(ChatPage), findsOneWidget);
     expect(find.text(draft), findsOneWidget);
     // новая встреча — в списке встреч, чат остался открытым
@@ -438,10 +438,48 @@ void main() {
     final failed = selectIcon('start');
     await waitFor(tester, find.text(denial));
     await failed;
-    expectIcon('white', ['start']);
+    expectIcon('idle', ['start']);
     expect(notifications.single.arguments, {'title': 'Не удалось начать запись', 'body': denial});
     expect(await tester.runAsync(meetingStore.list), hasLength(1));
     await closeWindow(tester);
+  }, variant: macOS);
+
+  testWidgets('выход во время записи спрашивает и сохраняет встречу; окно знает, что идёт запись', (tester) async {
+    const system = MethodChannel('znaika/system');
+    final recordingFlags = <bool>[];
+    var questions = 0;
+    bool? confirm;
+    messenger.setMockMethodCallHandler(system, (call) async {
+      if (call.method == 'recording') recordingFlags.add(call.arguments as bool);
+      if (call.method != 'confirmQuit') return null;
+      questions++;
+      return confirm;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(system, null));
+    await models.start();
+    await openWindow(tester, withIcon: true);
+    // Без записи выход ни о чём не спрашивает.
+    expect(await beforeExit!(), isTrue);
+    expect(questions, 0);
+
+    await selectIcon('start');
+    await tester.pump();
+    expect(recordingFlags, [true]);
+    confirm = false;
+    expect(await beforeExit!(), isFalse);
+    expect(questions, 1);
+    expectIcon('recording', ['pause', 'stop']);
+
+    confirm = true;
+    bool? allowed;
+    unawaited(beforeExit!().then((value) => allowed = value));
+    await waitFor(tester, find.text('Встреча без речи'));
+    expect(allowed, isTrue);
+    expect(questions, 2);
+    expectIcon('idle', ['start']);
+    expect(recordingFlags, [true, false]);
+    await closeWindow(tester);
+    expect(beforeExit, isNull);
   }, variant: macOS);
 }
 
