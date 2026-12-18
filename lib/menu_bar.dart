@@ -19,7 +19,17 @@ class RecordingMenuBar {
       _notify('Долгая тишина', 'Ещё минута тишины, и запись остановится.');
     });
     _show();
-    if (requestPermission) _send('requestPermission');
+    if (requestPermission) _requestPermission();
+  }
+
+  bool _permissionRequested = false;
+
+  /// Разрешение на уведомления о тишине: при включении значка или, если он включён
+  /// по умолчанию, в начале первой записи. macOS спросит, только если ещё не знает ответа.
+  void _requestPermission() {
+    if (_permissionRequested) return;
+    _permissionRequested = true;
+    _send('requestPermission');
   }
 
   final RecorderController recorder;
@@ -78,6 +88,7 @@ class RecordingMenuBar {
   }
 
   void _show() {
+    if (recorder.recording) _requestPermission();
     _version = ++_lastVersion;
     _revision = recorder.revision;
     _send('show', {

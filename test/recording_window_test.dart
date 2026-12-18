@@ -73,6 +73,8 @@ void main() {
     final previous = await meetingStore.create(DateTime(2025));
     await File('${previous.path}/transcript.md').writeAsString('[00:01] Я: Вчерашний созвон');
     await meetingStore.finish(previous, title: 'Прошлая встреча');
+    // Значок по умолчанию включён; тесты окна без значка его выключают.
+    menuBarSetting.set(false);
   });
   tearDownAll(() => root.delete(recursive: true));
   tearDown(() async {

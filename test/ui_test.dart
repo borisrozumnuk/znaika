@@ -89,9 +89,11 @@ void main() {
 
 [00:11] Я: Хорошо, тогда я подготовлю вакансии до пятницы.
 ''');
-    await meetingStore.finish(dir,
-        title: 'Очень длинный заголовок встречи про корректировку бюджета, найм тестировщиков и планы на квартал',
-        durationSeconds: 3725);
+    await meetingStore.finish(
+      dir,
+      title: 'Очень длинный заголовок встречи про корректировку бюджета, найм тестировщиков и планы на квартал',
+      durationSeconds: 3725,
+    );
     // Заметки устарели (собеседникам дали имена) — вёрстка проверяется и с подсказкой.
     final meta = File('${dir.path}/meeting.json');
     await meta.writeAsString((await meta.readAsString()).replaceFirst('{', '{"notesOutdated": true,'));
@@ -186,15 +188,11 @@ void main() {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(MacosApp(
-      theme: MacosThemeData.light(),
-      darkTheme: MacosThemeData.dark(),
-      themeMode: mode,
-      home: home,
-    ));
+    await tester.pumpWidget(
+      MacosApp(theme: MacosThemeData.light(), darkTheme: MacosThemeData.dark(), themeMode: mode, home: home),
+    );
     await settle(tester);
   }
-
 
   macTest('мои задачи: «Прослушать» открывает встречу и включает звук с момента задачи', (tester) async {
     final calls = <MethodCall>[];
@@ -259,15 +257,24 @@ void main() {
       saveAudio: () => saved++,
       reveal: () => revealed++,
     );
-    await pump(tester, MacosWindow(child: MeetingView(meeting: meeting, actions: actions)),
-        mode: ThemeMode.light, size: const Size(1280, 800));
+    await pump(
+      tester,
+      MacosWindow(
+        child: MeetingView(meeting: meeting, actions: actions),
+      ),
+      mode: ThemeMode.light,
+      size: const Size(1280, 800),
+    );
     await settle(tester, until: find.text('02:05'));
     // В тулбаре — только меню ⋯; «Скопировать заметки» — значком у строки «Заметки · …».
     expect(find.byWidgetPredicate((w) => w is MacosIcon && w.icon == CupertinoIcons.square_arrow_up), findsNothing);
     expect(find.widgetWithText(PushButton, 'Скопировать заметки'), findsNothing);
     final copyNotes = find.byWidgetPredicate((w) => w is MacosIconButton && w.semanticLabel == 'Скопировать заметки');
     expect(copyNotes, findsOneWidget);
-    expect(tester.getRect(copyNotes).center.dy, closeTo(tester.getRect(find.textContaining('Заметки · ')).center.dy, 2));
+    expect(
+      tester.getRect(copyNotes).center.dy,
+      closeTo(tester.getRect(find.textContaining('Заметки · ')).center.dy, 2),
+    );
     // Плеер — внизу, под заметками и расшифровкой; «Сохранить запись…» и «Показать в Finder» — в меню ⋯.
     expect(
       tester.getRect(find.byType(WaveformSeekBar)).top,
@@ -299,6 +306,7 @@ void main() {
       );
       return (tester.widget<Container>(line.first).decoration as BoxDecoration?)?.color;
     }
+
     expect(lineColor('00:11'), isNotNull);
     expect(lineColor('00:01'), isNull);
     // Расшифровку свернули — текущая реплика над плеером; развернули — строки нет.
@@ -379,8 +387,14 @@ void main() {
       copyNotes: () {},
       delete: () {},
     );
-    await pump(tester, MacosWindow(child: MeetingView(meeting: meeting, actions: actions)),
-        mode: ThemeMode.light, size: const Size(1280, 800));
+    await pump(
+      tester,
+      MacosWindow(
+        child: MeetingView(meeting: meeting, actions: actions),
+      ),
+      mode: ThemeMode.light,
+      size: const Size(1280, 800),
+    );
     Future<void> startRename() async {
       await tester.tap(_iconButton(CupertinoIcons.pencil));
       await tester.pump();
@@ -464,7 +478,9 @@ void main() {
     );
     await pump(
       tester,
-      MacosWindow(child: MeetingView(meeting: meeting, actions: actions, onEditingChanged: editing.add)),
+      MacosWindow(
+        child: MeetingView(meeting: meeting, actions: actions, onEditingChanged: editing.add),
+      ),
       mode: ThemeMode.light,
       size: const Size(1280, 800),
     );
@@ -492,31 +508,42 @@ void main() {
     var regenerated = 0;
     var stopped = 0;
     MeetingActions actionsWith(VoidCallback? regenerate) => MeetingActions(
-          rename: (_) async {},
-          renameSpeaker: (_, _) async {},
-          regenerateNotes: regenerate,
-          stopNotes: () => stopped++,
-          export: () {},
-          copyNotes: () {},
-          delete: () {},
-        );
+      rename: (_) async {},
+      renameSpeaker: (_, _) async {},
+      regenerateNotes: regenerate,
+      stopNotes: () => stopped++,
+      export: () {},
+      copyNotes: () {},
+      delete: () {},
+    );
     final actions = actionsWith(() => regenerated++);
-    await pump(tester, MacosWindow(child: MeetingView(meeting: meeting, actions: actions)),
-        mode: ThemeMode.light, size: const Size(1280, 800));
+    await pump(
+      tester,
+      MacosWindow(
+        child: MeetingView(meeting: meeting, actions: actions),
+      ),
+      mode: ThemeMode.light,
+      size: const Size(1280, 800),
+    );
     await settle(tester, until: find.textContaining('имена подставлены без склонения'));
     await tester.tap(find.widgetWithText(PushButton, 'Пересоздать заметки'));
     expect(regenerated, 1);
 
-    await tester.pumpWidget(MacosApp(
-      theme: MacosThemeData.light(),
-      home: MacosWindow(
-        child: MeetingView(
-          meeting: meeting,
-          actions: actionsWith(null),
-          notesProgress: const NotesProgress('Пишу выжимку…', '## Кратко\nАнна сообщила, что возвраты займут три дня.'),
+    await tester.pumpWidget(
+      MacosApp(
+        theme: MacosThemeData.light(),
+        home: MacosWindow(
+          child: MeetingView(
+            meeting: meeting,
+            actions: actionsWith(null),
+            notesProgress: const NotesProgress(
+              'Пишу выжимку…',
+              '## Кратко\nАнна сообщила, что возвраты займут три дня.',
+            ),
+          ),
         ),
       ),
-    ));
+    );
     await settle(tester, until: find.textContaining('пишет заметки', findRichText: true));
     // Какой раздел пишется: «Кратко» — первый из пяти (три раздела шаблона, задачи и вопросы).
     expect(find.textContaining('пишет заметки · раздел 1 из 5. Следующую встречу', findRichText: true), findsOneWidget);
@@ -577,13 +604,25 @@ void main() {
     );
     final copyIcon = find.byWidgetPredicate((w) => w is MacosIconButton && w.semanticLabel == 'Скопировать заметки');
     // Заметок нет (только расшифровка) — кнопки нет.
-    await pump(tester, MacosWindow(child: MeetingView(meeting: withHint, actions: actions)),
-        mode: ThemeMode.light, size: const Size(760, 520));
+    await pump(
+      tester,
+      MacosWindow(
+        child: MeetingView(meeting: withHint, actions: actions),
+      ),
+      mode: ThemeMode.light,
+      size: const Size(760, 520),
+    );
     await settle(tester, until: _participants);
     expect(copyIcon, findsNothing);
     // Заметки есть — кнопка есть; пока они пишутся заново — нет.
-    await pump(tester, MacosWindow(child: MeetingView(meeting: meeting, actions: actions)),
-        mode: ThemeMode.light, size: const Size(760, 520));
+    await pump(
+      tester,
+      MacosWindow(
+        child: MeetingView(meeting: meeting, actions: actions),
+      ),
+      mode: ThemeMode.light,
+      size: const Size(760, 520),
+    );
     await settle(tester, until: _participants);
     expect(copyIcon, findsOneWidget);
     await tester.tap(copyIcon);
@@ -604,15 +643,16 @@ void main() {
   macTest('«Скопировать расшифровку»: кнопка у заголовка расшифровки и пункт меню', (tester) async {
     var copied = 0;
     MeetingActions actionsWith(VoidCallback? copyTranscript) => MeetingActions(
-          rename: (_) async {},
-          renameSpeaker: (_, _) async {},
-          export: () {},
-          copyNotes: () {},
-          copyTranscript: copyTranscript,
-          delete: () {},
-        );
-    final copyButton =
-        find.byWidgetPredicate((w) => w is MacosIconButton && w.semanticLabel == 'Скопировать расшифровку');
+      rename: (_) async {},
+      renameSpeaker: (_, _) async {},
+      export: () {},
+      copyNotes: () {},
+      copyTranscript: copyTranscript,
+      delete: () {},
+    );
+    final copyButton = find.byWidgetPredicate(
+      (w) => w is MacosIconButton && w.semanticLabel == 'Скопировать расшифровку',
+    );
     await pump(
       tester,
       MacosWindow(
@@ -660,7 +700,10 @@ void main() {
         .whereType<PlatformMenuItem>()
         .firstWhere((item) => item.label == 'Скопировать расшифровку');
     final shortcut = item.shortcut! as SingleActivator;
-    expect((shortcut.trigger, shortcut.meta, shortcut.alt, shortcut.shift), (LogicalKeyboardKey.keyC, true, true, false));
+    expect(
+      (shortcut.trigger, shortcut.meta, shortcut.alt, shortcut.shift),
+      (LogicalKeyboardKey.keyC, true, true, false),
+    );
     expect(tester.takeException(), isNull);
     await tester.pump(const Duration(seconds: 5));
     await tester.pumpWidget(const SizedBox());
@@ -698,7 +741,9 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   });
 
-  macTest('шаблон встречи: предупреждение о новых заметках, «Изменить шаблоны…» открывает шаблон встречи', (tester) async {
+  macTest('шаблон встречи: предупреждение о новых заметках, «Изменить шаблоны…» открывает шаблон встречи', (
+    tester,
+  ) async {
     final edited = <String>[];
     final chosen = <String>[];
     // У встречи уже есть заметки — меню предупреждает, что другой шаблон напишет их заново.
@@ -738,7 +783,11 @@ void main() {
     await pump(
       tester,
       MacosWindow(
-        child: SettingsPage(exportAll: () async => 0, tab: SettingsTab.templates, templateRequest: (n: 1, id: retro.id)),
+        child: SettingsPage(
+          exportAll: () async => 0,
+          tab: SettingsTab.templates,
+          templateRequest: (n: 1, id: retro.id),
+        ),
       ),
       mode: ThemeMode.light,
       size: const Size(1280, 800),
@@ -754,7 +803,9 @@ void main() {
     addTearDown(() => userName.set(''));
     await pump(
       tester,
-      MacosWindow(child: SettingsPage(exportAll: () async => 0, tab: SettingsTab.general)),
+      MacosWindow(
+        child: SettingsPage(exportAll: () async => 0, tab: SettingsTab.general),
+      ),
       mode: ThemeMode.light,
       size: const Size(760, 520),
     );
@@ -770,10 +821,13 @@ void main() {
 
   for (final (size, mode) in const [(Size(760, 520), ThemeMode.light), (Size(1280, 800), ThemeMode.dark)]) {
     macTest('иконка в строке меню переключается до закрытия настроек, ${size.width}', (tester) async {
+      menuBarSetting.set(false);
       addTearDown(() => menuBarSetting.set(false));
       await pump(
         tester,
-        MacosWindow(child: SettingsPage(exportAll: () async => 0, tab: SettingsTab.general)),
+        MacosWindow(
+          child: SettingsPage(exportAll: () async => 0, tab: SettingsTab.general),
+        ),
         mode: mode,
         size: size,
       );
@@ -792,11 +846,16 @@ void main() {
     });
   }
 
-  macTest('ошибка сохранения иконки в строке меню оставляет переключатель выключенным до повторной попытки', (tester) async {
+  macTest('ошибка сохранения иконки в строке меню оставляет переключатель выключенным до повторной попытки', (
+    tester,
+  ) async {
+    menuBarSetting.set(false);
     addTearDown(() => menuBarSetting.set(false));
     await pump(
       tester,
-      MacosWindow(child: SettingsPage(exportAll: () async => 0, tab: SettingsTab.general)),
+      MacosWindow(
+        child: SettingsPage(exportAll: () async => 0, tab: SettingsTab.general),
+      ),
       mode: ThemeMode.light,
       size: const Size(760, 520),
     );
@@ -824,7 +883,9 @@ void main() {
     addTearDown(() => audioRetention.set(AudioRetentionPeriod.forever));
     await pump(
       tester,
-      MacosWindow(child: SettingsPage(exportAll: () async => 0, tab: SettingsTab.general)),
+      MacosWindow(
+        child: SettingsPage(exportAll: () async => 0, tab: SettingsTab.general),
+      ),
       mode: ThemeMode.light,
       size: const Size(1040, 720),
     );
@@ -862,11 +923,7 @@ void main() {
   });
 
   test('поиск по расшифровке: без регистра, ё = е, несколько в одной реплике, только текст реплики', () {
-    const lines = [
-      '[00:01] Ёжик: Ещё ёлка и ещё раз ёлка.',
-      '[00:05] Я: Елка зелёная.',
-      'без времени',
-    ];
+    const lines = ['[00:01] Ёжик: Ещё ёлка и ещё раз ёлка.', '[00:05] Я: Елка зелёная.', 'без времени'];
     expect(findInTranscript(lines, 'ЁЛКА'), [
       (line: 0, start: 4, end: 8),
       (line: 0, start: 19, end: 23),
@@ -876,71 +933,80 @@ void main() {
     expect(findInTranscript(lines, '  '), isEmpty);
   });
 
-  macTest('поиск по расшифровке: лупа и ⌥⌘F, «1 из 2», Return и ⇧Return, Esc; из поиска по встречам — по основе слова',
-      (tester) async {
-    final finds = ValueNotifier<({String path, String query})?>(null);
-    addTearDown(finds.dispose);
-    final actions = MeetingActions(
-      rename: (_) async {},
-      renameSpeaker: (_, _) async {},
-      export: () {},
-      copyNotes: () {},
-      delete: () {},
-    );
-    await pump(tester, MacosWindow(child: MeetingView(meeting: meeting, actions: actions, findRequests: finds)),
-        mode: ThemeMode.light, size: const Size(1280, 800));
-    await settle(tester, until: find.textContaining('подготовлю вакансии', findRichText: true));
-    final field = find.byWidgetPredicate((w) => w is MacosTextField && w.placeholder == 'Найти в расшифровке');
-    expect(field, findsNothing);
+  macTest(
+    'поиск по расшифровке: лупа и ⌥⌘F, «1 из 2», Return и ⇧Return, Esc; из поиска по встречам — по основе слова',
+    (tester) async {
+      final finds = ValueNotifier<({String path, String query})?>(null);
+      addTearDown(finds.dispose);
+      final actions = MeetingActions(
+        rename: (_) async {},
+        renameSpeaker: (_, _) async {},
+        export: () {},
+        copyNotes: () {},
+        delete: () {},
+      );
+      await pump(
+        tester,
+        MacosWindow(
+          child: MeetingView(meeting: meeting, actions: actions, findRequests: finds),
+        ),
+        mode: ThemeMode.light,
+        size: const Size(1280, 800),
+      );
+      await settle(tester, until: find.textContaining('подготовлю вакансии', findRichText: true));
+      final field = find.byWidgetPredicate((w) => w is MacosTextField && w.placeholder == 'Найти в расшифровке');
+      expect(field, findsNothing);
 
-    await tester.tap(find.byWidgetPredicate((w) => w is MacosIconButton && w.semanticLabel == 'Найти в расшифровке'));
-    await tester.pump();
-    await tester.pump();
-    expect(field, findsOneWidget);
-    await tester.enterText(field, 'ПО');
-    await tester.pump();
-    expect(find.text('1 из 2'), findsOneWidget); // «по бюджету», «подготовлю»
-    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-    await tester.pump();
-    expect(find.text('2 из 2'), findsOneWidget);
-    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-    await tester.pump();
-    expect(find.text('1 из 2'), findsOneWidget); // по кругу
-    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
-    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
-    await tester.pump();
-    expect(find.text('2 из 2'), findsOneWidget);
-    await tester.enterText(field, 'абракадабра');
-    await tester.pump();
-    expect(find.text('Нет'), findsOneWidget);
-    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-    await tester.pump();
-    expect(field, findsNothing);
-    expect(find.text('Расшифровка'), findsOneWidget);
+      await tester.tap(find.byWidgetPredicate((w) => w is MacosIconButton && w.semanticLabel == 'Найти в расшифровке'));
+      await tester.pump();
+      await tester.pump();
+      expect(field, findsOneWidget);
+      await tester.enterText(field, 'ПО');
+      await tester.pump();
+      expect(find.text('1 из 2'), findsOneWidget); // «по бюджету», «подготовлю»
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(find.text('2 из 2'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump();
+      expect(find.text('1 из 2'), findsOneWidget); // по кругу
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.pump();
+      expect(find.text('2 из 2'), findsOneWidget);
+      await tester.enterText(field, 'абракадабра');
+      await tester.pump();
+      expect(find.text('Нет'), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pump();
+      expect(field, findsNothing);
+      expect(find.text('Расшифровка'), findsOneWidget);
 
-    // Из «Поиска по встречам»: «пятница» в расшифровке нет, есть «пятницы» — ищется основа.
-    finds.value = (path: meeting.dir.path, query: 'пятница');
-    await tester.pump();
-    await tester.pump();
-    expect(finds.value, isNull);
-    expect(tester.widget<MacosTextField>(field).controller!.text, 'пятни');
-    expect(find.text('1 из 1'), findsOneWidget);
-    // Не нашлось ничего — поиск не открывается.
-    await tester.tap(find.byWidgetPredicate((w) => w is MacosIconButton && w.semanticLabel == 'Закрыть поиск'));
-    await tester.pump();
-    expect(field, findsNothing);
-    finds.value = (path: meeting.dir.path, query: 'абракадабра');
-    await tester.pump();
-    expect(field, findsNothing);
-    expect(tester.takeException(), isNull);
-    await tester.pump(const Duration(seconds: 5));
-    await tester.pumpWidget(const SizedBox());
-    await tester.pump(const Duration(seconds: 1));
-  });
+      // Из «Поиска по встречам»: «пятница» в расшифровке нет, есть «пятницы» — ищется основа.
+      finds.value = (path: meeting.dir.path, query: 'пятница');
+      await tester.pump();
+      await tester.pump();
+      expect(finds.value, isNull);
+      expect(tester.widget<MacosTextField>(field).controller!.text, 'пятни');
+      expect(find.text('1 из 1'), findsOneWidget);
+      // Не нашлось ничего — поиск не открывается.
+      await tester.tap(find.byWidgetPredicate((w) => w is MacosIconButton && w.semanticLabel == 'Закрыть поиск'));
+      await tester.pump();
+      expect(field, findsNothing);
+      finds.value = (path: meeting.dir.path, query: 'абракадабра');
+      await tester.pump();
+      expect(field, findsNothing);
+      expect(tester.takeException(), isNull);
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump(const Duration(seconds: 1));
+    },
+  );
 
-  macTest('пометки во встрече: список, «по вашей пометке» в заметках, правка подписи и времени, удаление',
-      (tester) async {
+  macTest('пометки во встрече: список, «по вашей пометке» в заметках, правка подписи и времени, удаление', (
+    tester,
+  ) async {
     final actions = MeetingActions(
       rename: (_) async {},
       renameSpeaker: (_, _) async {},
@@ -951,8 +1017,14 @@ void main() {
     List<Object?>? saved() =>
         (jsonDecode(File('${withMarks.dir.path}/meeting.json').readAsStringSync()) as Map)['marks'] as List<Object?>?;
     addTearDown(() => meetingStore.setMarks(withMarks.dir, [(at: const Duration(seconds: 12), text: 'Дата раскатки')]));
-    await pump(tester, MacosWindow(child: MeetingView(meeting: withMarks, actions: actions)),
-        mode: ThemeMode.light, size: const Size(1280, 800));
+    await pump(
+      tester,
+      MacosWindow(
+        child: MeetingView(meeting: withMarks, actions: actions),
+      ),
+      mode: ThemeMode.light,
+      size: const Size(1280, 800),
+    );
     await settle(tester, until: find.text('Ваши пометки'));
     expect(find.text('Дата раскатки'), findsOneWidget);
     // «по вашей пометке» — только у пункта рядом с пометкой; реплика пометки — со значком.
@@ -1011,8 +1083,14 @@ void main() {
       copyNotes: () {},
       delete: () {},
     );
-    await pump(tester, MacosWindow(child: MeetingView(meeting: withoutAudio, actions: actions)),
-        mode: ThemeMode.light, size: const Size(1280, 800));
+    await pump(
+      tester,
+      MacosWindow(
+        child: MeetingView(meeting: withoutAudio, actions: actions),
+      ),
+      mode: ThemeMode.light,
+      size: const Size(1280, 800),
+    );
     await settle(tester, until: find.byKey(const ValueKey('audio-removed')));
     expect(find.text('Звук удалён: прошёл срок хранения. Заметки и расшифровка остались.'), findsOneWidget);
     expect(find.byType(WaveformSeekBar), findsNothing);
@@ -1029,7 +1107,9 @@ void main() {
       debugMicrophoneAccess = () async => access;
       await pump(
         tester,
-        MacosWindow(child: SettingsPage(exportAll: () async => 0, tab: SettingsTab.recording)),
+        MacosWindow(
+          child: SettingsPage(exportAll: () async => 0, tab: SettingsTab.recording),
+        ),
         mode: ThemeMode.light,
         size: const Size(760, 520),
       );
@@ -1051,15 +1131,16 @@ void main() {
         t.builtin ? noteTemplates.reset(t) : noteTemplates.delete(t);
       }
     });
-    Finder field(String text) =>
-        find.byWidgetPredicate((w) => w is MacosTextField && w.controller?.text == text);
+    Finder field(String text) => find.byWidgetPredicate((w) => w is MacosTextField && w.controller?.text == text);
     Finder button(String label) => find.widgetWithText(PushButton, label);
     final emptyTitle = find.byWidgetPredicate(
       (w) => w is MacosTextField && (w.placeholder ?? '').startsWith('Название раздела') && w.controller?.text == '',
     );
     await pump(
       tester,
-      MacosWindow(child: SettingsPage(exportAll: () async => 0, tab: SettingsTab.templates)),
+      MacosWindow(
+        child: SettingsPage(exportAll: () async => 0, tab: SettingsTab.templates),
+      ),
       mode: ThemeMode.light,
       size: const Size(1280, 800),
     );
@@ -1114,7 +1195,9 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  macTest('настройки: автоэкспорт — переключатель с выбором папки, «Выгрузить все встречи», выключение', (tester) async {
+  macTest('настройки: автоэкспорт — переключатель с выбором папки, «Выгрузить все встречи», выключение', (
+    tester,
+  ) async {
     final chosen = '${root.path}/Экспорт';
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(const MethodChannel('znaika/files'), (call) async {
@@ -1124,7 +1207,9 @@ void main() {
     var exported = 0;
     await pump(
       tester,
-      MacosWindow(child: SettingsPage(exportAll: () async => ++exported, tab: SettingsTab.export)),
+      MacosWindow(
+        child: SettingsPage(exportAll: () async => ++exported, tab: SettingsTab.export),
+      ),
       mode: ThemeMode.light,
       size: const Size(760, 520),
     );
@@ -1137,7 +1222,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(autoExport.folder?.path, chosen);
     expect(tester.widget<MacosSwitch>(find.byType(MacosSwitch)).value, isTrue);
-    expect(find.text('~${chosen.substring(Platform.environment['HOME']!.length)}'), chosen.startsWith(Platform.environment['HOME']!) ? findsOneWidget : findsNothing);
+    expect(
+      find.text('~${chosen.substring(Platform.environment['HOME']!.length)}'),
+      chosen.startsWith(Platform.environment['HOME']!) ? findsOneWidget : findsNothing,
+    );
     expect(find.widgetWithText(PushButton, 'Выбрать…'), findsOneWidget);
 
     // Шаблон имени файла: сохраняется по мере ввода, пример под полем, «Вернуть стандартное».
@@ -1189,8 +1277,9 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   });
 
-  macTest('панели окна: у каждой два вида — развёрнута или свёрнута, без промежуточной ширины; вид запоминается',
-      (tester) async {
+  macTest('панели окна: у каждой два вида — развёрнута или свёрнута, без промежуточной ширины; вид запоминается', (
+    tester,
+  ) async {
     addTearDown(() {
       panelLayout
         ..setSidebarRail(false)
@@ -1362,16 +1451,22 @@ void main() {
 
   macTest('экран загрузки: модель для заметок выбирается в списке строкой с кружком', (tester) async {
     summaryModelChoice.recommend(gemmaE4b);
-    await pump(tester, SetupPage(models: modelManager, onContinue: () {}), mode: ThemeMode.light, size: const Size(1280, 800));
+    await pump(
+      tester,
+      SetupPage(models: modelManager, onContinue: () {}),
+      mode: ThemeMode.light,
+      size: const Size(1280, 800),
+    );
     // Все модели видны сразу, у каждой — чем отличается.
     for (final m in summaryModels) {
       expect(find.text(m.note), findsOneWidget);
     }
-    bool chosen(SummaryModel m) => tester
-        .widget<MacosRadioButton<String>>(
-          find.byWidgetPredicate((w) => w is MacosRadioButton && w.semanticLabel == m.name),
-        )
-        .value ==
+    bool chosen(SummaryModel m) =>
+        tester
+            .widget<MacosRadioButton<String>>(
+              find.byWidgetPredicate((w) => w is MacosRadioButton && w.semanticLabel == m.name),
+            )
+            .value ==
         tester
             .widget<MacosRadioButton<String>>(
               find.byWidgetPredicate((w) => w is MacosRadioButton && w.semanticLabel == m.name),
@@ -1397,10 +1492,15 @@ void main() {
       for (final paused in [false, true]) {
         await pump(
           tester,
-          Center(child: Row(mainAxisSize: MainAxisSize.min, children: [
-            RecordButton(recording: true, onPressed: () {}),
-            PauseButton(paused: paused, onPressed: () => taps++),
-          ])),
+          Center(
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                RecordButton(recording: true, onPressed: () {}),
+                PauseButton(paused: paused, onPressed: () => taps++),
+              ],
+            ),
+          ),
           mode: mode,
           size: const Size(400, 200),
         );
@@ -1418,21 +1518,29 @@ void main() {
     late SavedChat older;
     await tester.runAsync(() async {
       older = store.create(DateTime.now().subtract(const Duration(days: 1)))
-        ..turns.add(SavedTurn(
-          question: 'Сколько урезали на рекламу?',
-          answer: 'Рекламу урезали на 20% [1].',
-          model: localChatModel,
-          sources: [SavedSource(folder: folder, title: meeting.title, startedAt: meeting.startedAt, fragments: 2)],
-        ))
-        ..turns.add(const SavedTurn(question: 'А кто готовит вакансии?', answer: 'Вы, до пятницы.', model: localChatModel));
+        ..turns.add(
+          SavedTurn(
+            question: 'Сколько урезали на рекламу?',
+            answer: 'Рекламу урезали на 20% [1].',
+            model: localChatModel,
+            sources: [SavedSource(folder: folder, title: meeting.title, startedAt: meeting.startedAt, fragments: 2)],
+          ),
+        )
+        ..turns.add(
+          const SavedTurn(question: 'А кто готовит вакансии?', answer: 'Вы, до пятницы.', model: localChatModel),
+        );
       await store.save(older);
       final gone = store.create(DateTime.now())
-        ..turns.add(SavedTurn(
-          question: 'Что было на удалённой встрече?',
-          answer: 'Обсудили сроки [1].',
-          model: localChatModel,
-          sources: [SavedSource(folder: '2020-01-01T10-00-00', title: 'Удалённая встреча', startedAt: DateTime(2020))],
-        ));
+        ..turns.add(
+          SavedTurn(
+            question: 'Что было на удалённой встрече?',
+            answer: 'Обсудили сроки [1].',
+            model: localChatModel,
+            sources: [
+              SavedSource(folder: '2020-01-01T10-00-00', title: 'Удалённая встреча', startedAt: DateTime(2020)),
+            ],
+          ),
+        );
       await store.save(gone);
     });
     final previous = chatStore;
@@ -1569,13 +1677,15 @@ void main() {
     await pump(
       tester,
       MacosWindow(
-        child: ListView(children: [
-          TranscriptLines(
-            const ['[00:01] Собеседник 1: Начнём с бюджета.', '[00:05] Я: Давайте.', '[00:07] Анна: Согласна.'],
-            pending: const ['[00:09] Собеседники: Тогда я'],
-            onSpeakerTap: tapped.add,
-          ),
-        ]),
+        child: ListView(
+          children: [
+            TranscriptLines(
+              const ['[00:01] Собеседник 1: Начнём с бюджета.', '[00:05] Я: Давайте.', '[00:07] Анна: Согласна.'],
+              pending: const ['[00:09] Собеседники: Тогда я'],
+              onSpeakerTap: tapped.add,
+            ),
+          ],
+        ),
       ),
       mode: ThemeMode.light,
       size: const Size(760, 520),
@@ -1646,10 +1756,12 @@ void main() {
     expect(find.text('Сроки запуска'), findsOneWidget);
 
     // Крестик удаляет пометку.
-    await tester.tap(find.descendant(
-      of: find.ancestor(of: find.text('Бюджет'), matching: find.byType(ContextMenuRegion)),
-      matching: find.byType(RemoveMarkButton),
-    ));
+    await tester.tap(
+      find.descendant(
+        of: find.ancestor(of: find.text('Бюджет'), matching: find.byType(ContextMenuRegion)),
+        matching: find.byType(RemoveMarkButton),
+      ),
+    );
     await tester.pump();
     expect(find.text('Бюджет'), findsNothing);
     expect(find.text('Сроки запуска'), findsOneWidget);
@@ -1676,8 +1788,10 @@ void main() {
   macTest('правый щелчок по встрече и чату в списке — контекстное меню с действиями', (tester) async {
     final store = ChatStore(Directory('${root.path}/chats-menu'));
     await tester.runAsync(() async {
-      await store.save(store.create(DateTime.now())
-        ..turns.add(const SavedTurn(question: 'Кто готовит отчёт?', answer: 'Анна.', model: localChatModel)));
+      await store.save(
+        store.create(DateTime.now())
+          ..turns.add(const SavedTurn(question: 'Кто готовит отчёт?', answer: 'Анна.', model: localChatModel)),
+      );
     });
     final previous = chatStore;
     chatStore = store;
@@ -1750,41 +1864,49 @@ void main() {
   });
 
   for (final size in [const Size(760, 520), const Size(1280, 800)]) {
-    macTest('во время записи часы, «Пауза» и «Остановить» видны и в окне ${size.width.toInt()}, звук каналов выключается',
-        (tester) async {
-      debugRecorderDemo = (
-        elapsed: const Duration(minutes: 3),
-        micDevice: 'Встроенный микрофон',
-        lines: const [Utterance(1, 3, 'Собеседник 1', 'Начнём с бюджета.')],
-        partial: null,
-        levels: const CaptureLevels(system: -20, mic: -30),
-        marks: const [],
-      );
-      addTearDown(() => debugRecorderDemo = null);
-      await pump(tester, const HomePage(), mode: ThemeMode.light, size: size);
-      await settle(tester, until: find.textContaining('Идёт запись · с '));
-      // Кнопки полосы окна не уходят в меню «»»: их можно нажать.
-      expect(find.text('03:00').hitTestable(), findsOneWidget);
-      expect(find.byType(DestructiveButton).hitTestable(), findsOneWidget);
-      Finder icon(IconData data) => find.byWidgetPredicate((w) => w is MacosIcon && w.icon == data);
-      expect(icon(CupertinoIcons.pause_fill).hitTestable(), findsOneWidget);
-      expect(icon(CupertinoIcons.stop_fill).hitTestable(), findsOneWidget);
-      expect(find.text('Пауза'), size.width < 1000 ? findsNothing : findsOneWidget, reason: 'в узком окне — значком');
+    macTest(
+      'во время записи часы, «Пауза» и «Остановить» видны и в окне ${size.width.toInt()}, звук каналов выключается',
+      (tester) async {
+        debugRecorderDemo = (
+          elapsed: const Duration(minutes: 3),
+          micDevice: 'Встроенный микрофон',
+          lines: const [Utterance(1, 3, 'Собеседник 1', 'Начнём с бюджета.')],
+          partial: null,
+          levels: const CaptureLevels(system: -20, mic: -30),
+          marks: const [],
+        );
+        addTearDown(() => debugRecorderDemo = null);
+        await pump(tester, const HomePage(), mode: ThemeMode.light, size: size);
+        await settle(tester, until: find.textContaining('Идёт запись · с '));
+        // Кнопки полосы окна не уходят в меню «»»: их можно нажать.
+        expect(find.text('03:00').hitTestable(), findsOneWidget);
+        expect(find.byType(DestructiveButton).hitTestable(), findsOneWidget);
+        Finder icon(IconData data) => find.byWidgetPredicate((w) => w is MacosIcon && w.icon == data);
+        expect(icon(CupertinoIcons.pause_fill).hitTestable(), findsOneWidget);
+        expect(icon(CupertinoIcons.stop_fill).hitTestable(), findsOneWidget);
+        expect(find.text('Пауза'), size.width < 1000 ? findsNothing : findsOneWidget, reason: 'в узком окне — значком');
 
-      await tester.tap(find.byWidgetPredicate((w) => w is MacosIconButton && w.semanticLabel == 'Выключить свой микрофон'));
-      await tester.pump();
-      expect(find.text('Вы · микрофон выключен'), findsOneWidget);
-      await tester.tap(find.byWidgetPredicate((w) => w is MacosIconButton && w.semanticLabel == 'Выключить звук собеседников'));
-      await tester.pump();
-      expect(find.text('Собеседники · звук выключен'), findsOneWidget);
-      await tester.tap(find.byWidgetPredicate((w) => w is MacosIconButton && w.semanticLabel == 'Включить свой микрофон'));
-      await tester.pump();
-      expect(find.text('Вы · Встроенный микрофон'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-      await tester.pump(const Duration(seconds: 5));
-      await tester.pumpWidget(const SizedBox());
-      await tester.pump(const Duration(seconds: 1));
-    });
+        await tester.tap(
+          find.byWidgetPredicate((w) => w is MacosIconButton && w.semanticLabel == 'Выключить свой микрофон'),
+        );
+        await tester.pump();
+        expect(find.text('Вы · микрофон выключен'), findsOneWidget);
+        await tester.tap(
+          find.byWidgetPredicate((w) => w is MacosIconButton && w.semanticLabel == 'Выключить звук собеседников'),
+        );
+        await tester.pump();
+        expect(find.text('Собеседники · звук выключен'), findsOneWidget);
+        await tester.tap(
+          find.byWidgetPredicate((w) => w is MacosIconButton && w.semanticLabel == 'Включить свой микрофон'),
+        );
+        await tester.pump();
+        expect(find.text('Вы · Встроенный микрофон'), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        await tester.pump(const Duration(seconds: 5));
+        await tester.pumpWidget(const SizedBox());
+        await tester.pump(const Duration(seconds: 1));
+      },
+    );
   }
 
   macTest('во время записи имя собеседника — сразу у всех его реплик', (tester) async {
@@ -1804,9 +1926,7 @@ void main() {
     addTearDown(() => debugRecorderDemo = null);
     await pump(
       tester,
-      MacosWindow(
-        child: RecorderPage(controller: _recorder()),
-      ),
+      MacosWindow(child: RecorderPage(controller: _recorder())),
       mode: ThemeMode.light,
       size: const Size(1280, 800),
     );
@@ -1830,8 +1950,9 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   });
 
-  macTest('во время записи: название вписывается, «Пауза» и «Остановить»; запись — в боковой панели и списке',
-      (tester) async {
+  macTest('во время записи: название вписывается, «Пауза» и «Остановить»; запись — в боковой панели и списке', (
+    tester,
+  ) async {
     debugRecorderDemo = (
       elapsed: const Duration(minutes: 3),
       micDevice: 'Встроенный микрофон',
@@ -1863,9 +1984,7 @@ void main() {
   macTest('экран записи без записи: «Запишите первую встречу», «Начать запись» и шаблон', (tester) async {
     await pump(
       tester,
-      MacosWindow(
-        child: RecorderPage(controller: _recorder(), firstMeeting: true),
-      ),
+      MacosWindow(child: RecorderPage(controller: _recorder(), firstMeeting: true)),
       mode: ThemeMode.light,
       size: const Size(760, 520),
     );
@@ -1888,8 +2007,14 @@ void main() {
       copyNotes: () {},
       delete: () {},
     );
-    await pump(tester, MacosWindow(child: MeetingView(meeting: withHint, actions: actions)),
-        mode: ThemeMode.light, size: const Size(760, 520));
+    await pump(
+      tester,
+      MacosWindow(
+        child: MeetingView(meeting: withHint, actions: actions),
+      ),
+      mode: ThemeMode.light,
+      size: const Size(760, 520),
+    );
     await settle(tester, until: _participants);
     await tester.tap(_transcriptStrip);
     await tester.pumpAndSettle();
@@ -1909,12 +2034,14 @@ void main() {
     await pump(
       tester,
       MacosWindow(
-        child: ListView(children: const [
-          TranscriptLines(
-            ['[00:01] Собеседник 1: Начнём с бюджета.', '[00:05] Собеседник 2: Согласна.', '[1:05:23] Я: Итоги.'],
-            pending: ['[00:09] Я: Тогда я подготовлю'],
-          ),
-        ]),
+        child: ListView(
+          children: const [
+            TranscriptLines(
+              ['[00:01] Собеседник 1: Начнём с бюджета.', '[00:05] Собеседник 2: Согласна.', '[1:05:23] Я: Итоги.'],
+              pending: ['[00:09] Я: Тогда я подготовлю'],
+            ),
+          ],
+        ),
       ),
       mode: ThemeMode.dark,
       size: const Size(760, 520),
@@ -2006,70 +2133,83 @@ void main() {
         await tester.pump(const Duration(seconds: 1));
       });
 
-      macTest('мои задачи: число на пункте, отрывок, «Не моя задача» и «Вернуть», «Выполнено» и «Отменить» — $variant', (tester) async {
-        Future<String> summary() async => (await tester.runAsync(() => meeting.summaryFile.readAsString()))!;
-        Future<Object?> notMine() async => (await tester.runAsync(() => meeting.notMineTasks()))!;
-        final original = await summary();
-        addTearDown(() => tester.runAsync(() async {
+      macTest(
+        'мои задачи: число на пункте, отрывок, «Не моя задача» и «Вернуть», «Выполнено» и «Отменить» — $variant',
+        (tester) async {
+          Future<String> summary() async => (await tester.runAsync(() => meeting.summaryFile.readAsString()))!;
+          Future<Object?> notMine() async => (await tester.runAsync(() => meeting.notMineTasks()))!;
+          final original = await summary();
+          addTearDown(
+            () => tester.runAsync(() async {
               await meeting.summaryFile.writeAsString(original);
               meetingStore.setNotMineTasks(meeting.dir, {});
-            }));
-        final badge = find.descendant(of: _nav('Мои задачи'), matching: find.text('1'));
-        await pump(tester, const HomePage(), mode: mode, size: size);
-        await settle(tester, until: badge);
-        // Моя — только задача «Я»; задача Анны в список не попадает.
-        expect(badge, findsOneWidget);
-        await tester.tap(_nav('Мои задачи'));
-        const title = 'Подготовить вакансии до пятницы';
-        await settle(tester, until: find.text('Хорошо, тогда я подготовлю вакансии до пятницы.'));
-        expect(find.text(title), findsNWidgets(2));
-        expect(find.text('Согласовать бюджет'), findsNothing);
-        expect(find.text('1 открытая · новые сверху'), findsOneWidget);
-        expect(_openMeetingCard, findsOneWidget);
-        expect(find.text('Нажмите на время, чтобы прослушать с этого места'), findsNothing, reason: 'у встречи нет звука');
-        expect(tester.takeException(), isNull);
+            }),
+          );
+          final badge = find.descendant(of: _nav('Мои задачи'), matching: find.text('1'));
+          await pump(tester, const HomePage(), mode: mode, size: size);
+          await settle(tester, until: badge);
+          // Моя — только задача «Я»; задача Анны в список не попадает.
+          expect(badge, findsOneWidget);
+          await tester.tap(_nav('Мои задачи'));
+          const title = 'Подготовить вакансии до пятницы';
+          await settle(tester, until: find.text('Хорошо, тогда я подготовлю вакансии до пятницы.'));
+          expect(find.text(title), findsNWidgets(2));
+          expect(find.text('Согласовать бюджет'), findsNothing);
+          expect(find.text('1 открытая · новые сверху'), findsOneWidget);
+          expect(_openMeetingCard, findsOneWidget);
+          expect(
+            find.text('Нажмите на время, чтобы прослушать с этого места'),
+            findsNothing,
+            reason: 'у встречи нет звука',
+          );
+          expect(tester.takeException(), isNull);
 
-        // «Не моя задача»: в заметках остаётся, из списка уходит; уведомление возвращает.
-        await tester.tap(find.widgetWithText(PushButton, 'Не моя задача'));
-        await settle(tester, until: find.text('Укажите имя, чтобы видеть свои задачи'));
-        expect(find.textContaining('убрана из ваших задач'), findsOneWidget);
-        expect(await notMine(), {(at: 11, text: 'подготовить вакансии до пятницы')});
-        expect(await summary(), original);
-        expect(badge, findsNothing);
-        await tester.tap(find.widgetWithText(PushButton, 'Вернуть'));
-        await settle(tester, until: find.text(title));
-        expect(await notMine(), isEmpty);
-        expect(badge, findsOneWidget);
+          // «Не моя задача»: в заметках остаётся, из списка уходит; уведомление возвращает.
+          await tester.tap(find.widgetWithText(PushButton, 'Не моя задача'));
+          await settle(tester, until: find.text('Укажите имя, чтобы видеть свои задачи'));
+          expect(find.textContaining('убрана из ваших задач'), findsOneWidget);
+          expect(await notMine(), {(at: 11, text: 'подготовить вакансии до пятницы')});
+          expect(await summary(), original);
+          expect(badge, findsNothing);
+          await tester.tap(find.widgetWithText(PushButton, 'Вернуть'));
+          await settle(tester, until: find.text(title));
+          expect(await notMine(), isEmpty);
+          expect(badge, findsOneWidget);
 
-        // Флажок «выполнено» — галочка в summary.md; задача уходит в выполненные.
-        await tester.tap(find.byWidgetPredicate((w) => w is MacosCheckbox && w.semanticLabel == 'Выполнено: $title'));
-        await settle(tester, until: find.text('«$title» — выполнено'));
-        expect(await summary(), contains('- [x] Я — подготовить вакансии до пятницы [00:11]'));
-        expect(find.text('Всё сделано'), findsOneWidget);
-        expect(badge, findsNothing);
-        await tester.tap(find.byWidgetPredicate((w) => w is MacosCheckbox && w.semanticLabel == 'Показать выполненные'));
-        await settle(tester);
-        expect(find.text('Выполненные'), findsOneWidget);
-        expect(find.text('Вернуть в работу'), findsOneWidget);
-        await tester.tap(find.widgetWithText(PushButton, 'Отменить'));
-        await settle(tester, until: badge);
-        expect(await summary(), original);
-        expect(tester.takeException(), isNull);
+          // Флажок «выполнено» — галочка в summary.md; задача уходит в выполненные.
+          await tester.tap(find.byWidgetPredicate((w) => w is MacosCheckbox && w.semanticLabel == 'Выполнено: $title'));
+          await settle(tester, until: find.text('«$title» — выполнено'));
+          expect(await summary(), contains('- [x] Я — подготовить вакансии до пятницы [00:11]'));
+          expect(find.text('Всё сделано'), findsOneWidget);
+          expect(badge, findsNothing);
+          await tester.tap(
+            find.byWidgetPredicate((w) => w is MacosCheckbox && w.semanticLabel == 'Показать выполненные'),
+          );
+          await settle(tester);
+          expect(find.text('Выполненные'), findsOneWidget);
+          expect(find.text('Вернуть в работу'), findsOneWidget);
+          await tester.tap(find.widgetWithText(PushButton, 'Отменить'));
+          await settle(tester, until: badge);
+          expect(await summary(), original);
+          expect(tester.takeException(), isNull);
 
-        // Карточка «Откуда задача» — к встрече в разделе «Встречи».
-        await tester.ensureVisible(_openMeetingCard);
-        await tester.pump();
-        await tester.tap(_openMeetingCard);
-        await settle(tester, until: _participants);
-        expect(_participants, findsOneWidget);
-        // Окно ещё создаёт подложки панелей (ответ платформы приходит не сразу) — ждём их.
-        await settle(tester);
-        await tester.pump(const Duration(seconds: 10));
-        await tester.pumpWidget(const SizedBox());
-        await tester.pump(const Duration(seconds: 1));
-      });
+          // Карточка «Откуда задача» — к встрече в разделе «Встречи».
+          await tester.ensureVisible(_openMeetingCard);
+          await tester.pump();
+          await tester.tap(_openMeetingCard);
+          await settle(tester, until: _participants);
+          expect(_participants, findsOneWidget);
+          // Окно ещё создаёт подложки панелей (ответ платформы приходит не сразу) — ждём их.
+          await settle(tester);
+          await tester.pump(const Duration(seconds: 10));
+          await tester.pumpWidget(const SizedBox());
+          await tester.pump(const Duration(seconds: 1));
+        },
+      );
 
-      macTest('чат по встречам: без модели пустой экран с объяснением; экран чата, подсказки, вопрос — $variant', (tester) async {
+      macTest('чат по встречам: без модели пустой экран с объяснением; экран чата, подсказки, вопрос — $variant', (
+        tester,
+      ) async {
         await pump(tester, const HomePage(), mode: mode, size: size);
         // Модель для заметок не скачана — «Спросить» открывается, но вместо чата объяснение.
         await tester.tap(_nav('Спросить'));
@@ -2148,7 +2288,12 @@ void main() {
 
       macTest('экран загрузки моделей — $variant', (tester) async {
         summaryModelChoice.recommend(gemmaE4b);
-        await pump(tester, SetupPage(models: modelManager, onContinue: () {}), mode: mode, size: size);
+        await pump(
+          tester,
+          SetupPage(models: modelManager, onContinue: () {}),
+          mode: mode,
+          size: size,
+        );
         expect(find.text('Знакомьтесь, Znaika'), findsOneWidget);
         // Первый шаг — выбор: свои модели и внешняя, загрузка — кнопкой «Скачать · …».
         expect(find.text('Модель для заметок и чата'), findsOneWidget);
@@ -2182,8 +2327,7 @@ final _noActions = MeetingActions(
 );
 
 /// Кнопка по иконке (в тулбаре ToolBarIconButton — не виджет, поэтому ищем саму иконку).
-Finder _iconButton(IconData icon) =>
-    find.byWidgetPredicate((w) => w is MacosIcon && w.icon == icon).hitTestable();
+Finder _iconButton(IconData icon) => find.byWidgetPredicate((w) => w is MacosIcon && w.icon == icon).hitTestable();
 
 /// Раздел боковой панели — и с подписью, и в полосе иконок.
 /// Пункт меню ⋯ встречи.
@@ -2205,8 +2349,9 @@ final _modelStatus = find.byWidgetPredicate(
 
 /// Свёрнутая в полоску расшифровка.
 final _participants = find.byKey(const ValueKey('participants'));
-final _openMeetingCard =
-    find.byWidgetPredicate((w) => w is Semantics && (w.properties.label ?? '').startsWith('Открыть встречу'));
+final _openMeetingCard = find.byWidgetPredicate(
+  (w) => w is Semantics && (w.properties.label ?? '').startsWith('Открыть встречу'),
+);
 final _transcriptStrip = find.byWidgetPredicate((w) => w is MacosTooltip && w.message == 'Показать расшифровку');
 
 final _searchField = find.byWidgetPredicate((w) => w is MacosTextField && w.placeholder == 'Поиск по встречам');

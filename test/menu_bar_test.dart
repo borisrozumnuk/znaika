@@ -99,6 +99,25 @@ void main() {
     expect(menu()['tooltip'], 'Znaika — идёт запись 00:00:03');
   });
 
+  check('значок включён по умолчанию: разрешение на уведомления — в начале первой записи, один раз', (tester) async {
+    await tester.pump();
+    expect(calls.map((c) => c.method), isNot(contains('requestPermission')));
+    await select('start');
+    expect(calls.where((c) => c.method == 'requestPermission'), hasLength(1));
+    await select('pause');
+    await select('resume');
+    Future<void> stop() async {
+      final stopped = select('stop');
+      await flushChannels(tester);
+      await stopped;
+    }
+
+    await stop();
+    await select('start');
+    expect(calls.where((c) => c.method == 'requestPermission'), hasLength(1));
+    await stop();
+  });
+
   check('ход часов сохраняет открытое меню, пауза исключается из длительности', (tester) async {
     await recorder.start();
     final version = menu()['version'];

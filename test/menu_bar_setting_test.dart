@@ -13,22 +13,23 @@ void main() {
     settings = File('${dir.path}/settings.json');
   });
 
-  test('иконка выключена при установке и обновлении, выбор сохраняется вместе с именем', () {
-    expect(MenuBarSetting(settings).enabled, isFalse);
+  test('иконка включена при установке и обновлении, выбор сохраняется вместе с именем', () {
+    expect(MenuBarSetting(settings).enabled, isTrue);
+    // Обновление с 1.3.0: в настройках есть имя, а выбора про значок нет.
     final name = UserName(settings)..set('Анна');
     final setting = MenuBarSetting(settings);
-    expect(setting.enabled, isFalse);
+    expect(setting.enabled, isTrue);
     final changes = <bool>[];
     setting.addListener(() => changes.add(setting.enabled));
     name.set('Ольга');
-    setting.set(true);
+    setting.set(false);
     expect(UserName(settings).name, 'Ольга');
     name.set('Иван');
-    expect(MenuBarSetting(settings).enabled, isTrue);
-    setting.set(true);
-    setting.set(false);
     expect(MenuBarSetting(settings).enabled, isFalse);
-    expect(changes, [true, false]);
+    setting.set(false);
+    setting.set(true);
+    expect(MenuBarSetting(settings).enabled, isTrue);
+    expect(changes, [false, true]);
   });
 
   test('сохранение настройки заменяет файл целиком, начатое чтение видит прежние данные', () {
@@ -36,9 +37,9 @@ void main() {
     final before = settings.readAsBytesSync();
     final reader = settings.openSync();
     addTearDown(reader.closeSync);
-    MenuBarSetting(settings).set(true);
+    MenuBarSetting(settings).set(false);
     expect(reader.readSync(reader.lengthSync()), before);
-    expect(MenuBarSetting(settings).enabled, isTrue);
+    expect(MenuBarSetting(settings).enabled, isFalse);
     expect(UserName(settings).name, 'Анна');
   });
 }

@@ -9,14 +9,16 @@ import 'settings_file.dart';
 class MenuBarSetting extends ChangeNotifier {
   MenuBarSetting(this.settingsFile) {
     try {
-      _enabled = readSettings(settingsFile)['showInMenuBar'] == true;
+      // Значок включён, пока его не выключили в настройках: и при новой установке,
+      // и при обновлении с версии, где он был выключен по умолчанию.
+      _enabled = readSettings(settingsFile)['showInMenuBar'] != false;
     } on FileSystemException {
-      // Настройки недоступны — значок не показываем.
+      // Настройки недоступны — значок показываем, как по умолчанию.
     }
   }
 
   final File settingsFile;
-  bool _enabled = false;
+  bool _enabled = true;
 
   bool get enabled => _enabled;
 

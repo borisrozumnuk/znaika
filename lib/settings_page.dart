@@ -91,10 +91,7 @@ class _TabRow extends StatelessWidget {
                 child: Icon(tab.icon, size: 13, color: MacosColors.white),
               ),
               const SizedBox(width: Gap.related),
-              Text(
-                tab.label,
-                style: theme.typography.body.copyWith(fontWeight: selected ? FontWeight.w600 : null),
-              ),
+              Text(tab.label, style: theme.typography.body.copyWith(fontWeight: selected ? FontWeight.w600 : null)),
             ],
           ),
         ),
@@ -141,9 +138,9 @@ class _SettingsPageState extends State<SettingsPage> {
                       SettingsTab.recording => const _RecordingTab(),
                       SettingsTab.models => const SummaryModelsPanel(),
                       SettingsTab.templates => NoteTemplatesPanel(
-                          key: ValueKey(widget.templateRequest?.n),
-                          initialTemplateId: widget.templateRequest?.id,
-                        ),
+                        key: ValueKey(widget.templateRequest?.n),
+                        initialTemplateId: widget.templateRequest?.id,
+                      ),
                       SettingsTab.export => _ExportTab(exportAll: widget.exportAll),
                     },
                   ],
@@ -307,7 +304,8 @@ class _GeneralTabState extends State<_GeneralTab> {
           rows: [
             SettingsRow(
               label: 'Ваше имя',
-              hint: 'По имени Znaika понимает, какие задачи ваши. В расшифровке ваши реплики '
+              hint:
+                  'По имени Znaika понимает, какие задачи ваши. В расшифровке ваши реплики '
                   'по-прежнему подписаны «Я».',
               control: SizedBox(
                 width: 200,
@@ -322,8 +320,10 @@ class _GeneralTabState extends State<_GeneralTab> {
             ),
             SettingsRow(
               label: 'Показывать Znaika в строке меню',
-              hint: 'Значок справа вверху: по цвету точки видно, идёт ли запись, а в его меню — начать, '
-                  'пауза и остановить, не переключаясь из приложения созвона.',
+              hint:
+                  'Значок справа вверху: по нему видно, идёт ли запись, а в его меню — начать, '
+                  'пауза и остановить, не переключаясь из приложения созвона. Пока значок виден, '
+                  'закрытое окно только прячется.',
               control: ListenableBuilder(
                 listenable: menuBarSetting,
                 builder: (context, _) => MacosSwitch(value: menuBarSetting.enabled, onChanged: _saveMenuBar),
@@ -340,7 +340,8 @@ class _GeneralTabState extends State<_GeneralTab> {
           rows: [
             SettingsRow(
               label: 'Запись звука встречи',
-              hint: 'Около 14 МБ на час. Без записи останутся заметки и расшифровка, но не будет '
+              hint:
+                  'Около 14 МБ на час. Без записи останутся заметки и расшифровка, но не будет '
                   'прослушивания и переходов по времени.',
               control: ListenableBuilder(
                 listenable: audioRetention,
@@ -362,13 +363,11 @@ class _GeneralTabState extends State<_GeneralTab> {
                 children: [
                   FutureBuilder(
                     future: _usage,
-                    builder: (context, snapshot) => Text(
-                      switch (snapshot.data) {
-                        (final meetings, final models) => 'встречи ${formatBytes(meetings)} · модели ${formatBytes(models)}',
-                        _ => '',
-                      },
-                      style: MacosTheme.of(context).typography.callout.copyWith(color: secondaryLabel(context)),
-                    ),
+                    builder: (context, snapshot) => Text(switch (snapshot.data) {
+                      (final meetings, final models) =>
+                        'встречи ${formatBytes(meetings)} · модели ${formatBytes(models)}',
+                      _ => '',
+                    }, style: MacosTheme.of(context).typography.callout.copyWith(color: secondaryLabel(context))),
                   ),
                   const SizedBox(width: Gap.related),
                   PushButton(
@@ -531,25 +530,28 @@ class _RecordingTabState extends State<_RecordingTab> with WidgetsBindingObserve
     final Widget? micStatus = switch (_mic) {
       _ when !_checked => null,
       MicrophoneAccess.granted => Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            MacosIcon(CupertinoIcons.checkmark_alt, size: 16, color: MacosColors.systemGreenColor.resolveFrom(context)),
-            const SizedBox(width: Gap.tiny),
-            Text('Разрешён', style: typography.body.copyWith(color: secondaryLabel(context))),
-          ],
-        ),
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          MacosIcon(CupertinoIcons.checkmark_alt, size: 16, color: MacosColors.systemGreenColor.resolveFrom(context)),
+          const SizedBox(width: Gap.tiny),
+          Text('Разрешён', style: typography.body.copyWith(color: secondaryLabel(context))),
+        ],
+      ),
       MicrophoneAccess.denied => Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text('Не разрешён', style: typography.body.copyWith(color: MacosColors.systemOrangeColor.resolveFrom(context))),
-            const SizedBox(width: Gap.related),
-            settingsButton,
-          ],
-        ),
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            'Не разрешён',
+            style: typography.body.copyWith(color: MacosColors.systemOrangeColor.resolveFrom(context)),
+          ),
+          const SizedBox(width: Gap.related),
+          settingsButton,
+        ],
+      ),
       MicrophoneAccess.notDetermined => Text(
-          'macOS спросит при первой записи',
-          style: typography.body.copyWith(color: secondaryLabel(context)),
-        ),
+        'macOS спросит при первой записи',
+        style: typography.body.copyWith(color: secondaryLabel(context)),
+      ),
       null => settingsButton,
     };
     return SettingsGroup(
@@ -558,7 +560,8 @@ class _RecordingTabState extends State<_RecordingTab> with WidgetsBindingObserve
         SettingsRow(label: 'Микрофон', hint: 'Ваш голос. Без него встречу не записать.', control: micStatus),
         SettingsRow(
           label: 'Звук собеседников',
-          hint: 'В macOS это «Запись экрана и системного звука». Экран Znaika не записывает. '
+          hint:
+              'В macOS это «Запись экрана и системного звука». Экран Znaika не записывает. '
               'macOS не сообщает приложениям, разрешено ли это, — проверьте здесь, если в записи '
               'не слышно собеседников.',
           control: PushButton(
@@ -659,7 +662,8 @@ class _ExportTabState extends State<_ExportTab> {
               rows: [
                 SettingsRow(
                   label: 'Сохранять встречи в Markdown',
-                  hint: 'После обработки каждой встречи её заметки и расшифровка сохраняются файлом .md — '
+                  hint:
+                      'После обработки каждой встречи её заметки и расшифровка сохраняются файлом .md — '
                       'например, в хранилище Obsidian или в iCloud Drive. Файл обновляется вместе со встречей; '
                       'удаление встречи его не трогает.',
                   control: MacosSwitch(
@@ -693,7 +697,8 @@ class _ExportTabState extends State<_ExportTab> {
                   ),
                   SettingsRow(
                     label: 'Имя файла',
-                    hint: 'Подстановки: ${exportTemplateFields.join(', ')}. «/» — подпапки. '
+                    hint:
+                        'Подстановки: ${exportTemplateFields.join(', ')}. «/» — подпапки. '
                         'Например: ${exportPath(_sample, autoExport.template)}.md',
                     control: SizedBox(
                       width: 240,
